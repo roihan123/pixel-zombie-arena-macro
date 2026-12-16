@@ -25,7 +25,7 @@ Vision-based AFK farming macro for **Pixel Zombie Arena** on Roblox ([play game]
 3. **Choose a Mode**: clicks **SURVIVE** (ignores Raid).
 4. **Squad Setup**: selects **Hard** (red) or **Normal** (yellow) based on your Difficulty toggle, enables **Wait for a full squad** until green, and waits for matchmaking.
 5. **Loading / Teleporting**: waits passively.
-6. **In Game**: stays still while in-game Auto Fire shoots zombies, clicks **Skip** beside the wave bar until yellow, and taps your enabled action keys (`V` weapons, `Q` Bunker, `E` Turret, `R` Drone, `Z` Extra, `T` Ultimate). While dead/spectating, stops skill taps and sends a slow anti-AFK heartbeat so Roblox does not idle-kick you.
+6. **In Game**: stays still while in-game Auto Fire shoots zombies, clicks **Skip** beside the wave bar until yellow, and taps your enabled action keys (`V` weapons, `C` HP +20, `Q` Bunker, `E` Turret, `R` Drone, `T` Ultimate). While dead/spectating, stops skill taps and sends a slow anti-AFK heartbeat so Roblox does not idle-kick you.
 7. **Last Stand**: clicks **Give up** (color-checked so it never clicks green **Revive**). Re-arms automatically if a teammate revives the squad.
 8. **Results**: clicks **Lobby** (never **Play Again**), returns to camp, and repeats.
 
@@ -34,7 +34,7 @@ Vision-based AFK farming macro for **Pixel Zombie Arena** on Roblox ([play game]
 - **No manual calibration**: locates the Roblox client area automatically and scales templates to match fullscreen, maximized, or compact 16:9 windows.
 - **Auto-launch & auto-rejoin**: opens Pixel Zombie Arena via `roblox://placeId=133429828096108` and relaunches automatically if Roblox crashes or disconnects.
 - **Lighter AFK mode (Window + FPS cap)**: resizes Roblox to `1066x600`, `960x540`, or `1280x720` (16:9) and optionally limits FPS (`15`, `20`, `30`, or `60`) via Roblox `GlobalBasicSettings_13.xml` plus Fishstrap/Bloxstrap `ClientAppSettings.json` with automatic backup and restore on exit. No memory injection or DLL hooks.
-- **Action key scheduler**: independent toggles and intervals for `V`, `Q`, `E`, `R`, `Z`, and `T`, with a configurable start-of-match delay for `Q`/`E`/`R` so `V` upgrades weapons first.
+- **Action key scheduler**: independent toggles and intervals for `V`, `C`, `Q`, `E`, `R`, and `T`, with a configurable start-of-match delay for `Q`/`E`/`R` so `V` upgrades weapons first.
 
 ## Hotkeys
 

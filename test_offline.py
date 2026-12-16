@@ -255,7 +255,7 @@ def test_fps_cap_and_rejoin_watchdog(analyzer: ScreenAnalyzer) -> None:
 
 
 def test_action_keys_and_normal_mode(analyzer: ScreenAnalyzer) -> None:
-    print("\n=== 5. Testing Q/E/R/Z/T key intervals, skill delay, and Normal mode ===")
+    print("\n=== 5. Testing C/Q/E/R/T key intervals, skill delay, and Normal mode ===")
     # 5a. Normal mode (hard_mode=False): clicks Normal when Hard is red, leaves Normal alone when yellow
     mock = MockInputs()
     cfg_norm = MacroConfig(hard_mode=False, wait_full_squad=True)
@@ -273,14 +273,14 @@ def test_action_keys_and_normal_mode(analyzer: ScreenAnalyzer) -> None:
     # Hard is off -> skips difficulty click and goes straight to Wait for full squad
     assert eng_norm.step(fr_norm, an_norm, rect, now=12.0) == "CLICK_WAIT_FULL"
 
-    # 5b. Q/E/R/Z/T scheduler with skill_delay_sec=60
+    # 5b. C/Q/E/R/T scheduler with skill_delay_sec=60 (must NEVER press Z!)
     mock2 = MockInputs()
     cfg_keys = MacroConfig(
         auto_skip=False,
         auto_buy_weapons=True,
         weapon_buy_interval_sec=3.0,
-        key_z_enabled=True,
-        key_z_interval_sec=5.0,
+        key_c_enabled=True,
+        key_c_interval_sec=5.0,
         key_t_enabled=True,
         key_t_interval_sec=7.0,
         key_q_enabled=True,
@@ -299,14 +299,14 @@ def test_action_keys_and_normal_mode(analyzer: ScreenAnalyzer) -> None:
 
     # Enter match at t=100
     assert eng_keys.step(fr_alive, an_alive, rect, now=100.0) is None
-    # Before skill_delay_sec (t=100..159): V, Z, T fire; Q/E/R must NOT fire yet!
+    # Before skill_delay_sec (t=100..159): V, C, T fire; Q/E/R must NOT fire yet!
     assert eng_keys.step(fr_alive, an_alive, rect, now=103.5) == "TAP_V"
-    assert eng_keys.step(fr_alive, an_alive, rect, now=105.5) == "TAP_Z"
+    assert eng_keys.step(fr_alive, an_alive, rect, now=105.5) == "TAP_C"
     assert eng_keys.step(fr_alive, an_alive, rect, now=107.5) == "TAP_V"
     assert eng_keys.step(fr_alive, an_alive, rect, now=107.8) == "TAP_T"
-    # At t=115 (> 10s interval for Q/E/R, but < 60s skill delay): V fires, Q/E/R still blocked!
+    # At t=115 (> 10s interval for Q/E/R, but < 60s skill delay): V/C/T fire, Q/E/R still blocked!
     assert eng_keys.step(fr_alive, an_alive, rect, now=115.0) == "TAP_V"
-    assert eng_keys.step(fr_alive, an_alive, rect, now=115.5) == "TAP_Z"
+    assert eng_keys.step(fr_alive, an_alive, rect, now=115.5) == "TAP_C"
     assert eng_keys.step(fr_alive, an_alive, rect, now=116.0) == "TAP_T"
     assert eng_keys.step(fr_alive, an_alive, rect, now=116.5) is None  # Q/E/R blocked by skill_delay_sec
 
@@ -316,12 +316,14 @@ def test_action_keys_and_normal_mode(analyzer: ScreenAnalyzer) -> None:
         act = eng_keys.step(fr_alive, an_alive, rect, now=t)
         if act:
             fired_after.append(act)
-    for expected_act in ("TAP_V", "TAP_Z", "TAP_T", "TAP_Q", "TAP_E", "TAP_R"):
+    for expected_act in ("TAP_V", "TAP_C", "TAP_T", "TAP_Q", "TAP_E", "TAP_R"):
         assert expected_act in fired_after, f"Expected {expected_act} in {fired_after}"
+    # Hard guard: Z must never be pressed
+    assert all(a.key != "z" for a in mock2.actions)
 
-    # While dead: Q/E/R/Z/T must NOT fire
+    # While dead: C/Q/E/R/T must NOT fire
     assert eng_keys.step(fr_dead, an_dead, rect, now=180.0) is None
-    print("PASS: Normal mode toggle, Q/E/R/Z/T scheduler, and weapon-first skill delay verified!")
+    print("PASS: Normal mode toggle, C/Q/E/R/T scheduler (no Z), and weapon-first skill delay verified!")
 
 
 def test_full_loop_state_machine(analyzer: ScreenAnalyzer) -> None:

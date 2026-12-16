@@ -65,17 +65,17 @@ class MacroConfig:
     wait_full_squad: bool = True
     auto_skip: bool = True
 
-    # In-game action keys (V = weapons, Q/E/R = skills, Z = extra, T = ultimate)
+    # In-game action keys (V = weapons, C = HP +20, Q/E/R = skills, T = ultimate)
     auto_buy_weapons: bool = True
     weapon_buy_interval_sec: float = 3.0
+    key_c_enabled: bool = False
+    key_c_interval_sec: float = 10.0
     key_q_enabled: bool = False
     key_q_interval_sec: float = 15.0
     key_e_enabled: bool = False
     key_e_interval_sec: float = 12.0
     key_r_enabled: bool = False
     key_r_interval_sec: float = 12.0
-    key_z_enabled: bool = False
-    key_z_interval_sec: float = 10.0
     key_t_enabled: bool = False
     key_t_interval_sec: float = 10.0
     skill_delay_sec: float = 90.0  # Delay Q/E/R at start of match so V buys weapons first
@@ -201,7 +201,7 @@ class PixelZombieMacroEngine:
         self._match_counted_this_end = False
         self._matches_completed = 0
         self._weapon_buys_sent = 0
-        self._key_taps: Dict[str, int] = {k: 0 for k in ("v", "q", "e", "r", "z", "t")}
+        self._key_taps: Dict[str, int] = {k: 0 for k in ("v", "c", "q", "e", "r", "t")}
         self._rejoins_count = 0
 
         # Launcher / resize / auto-rejoin tracking
@@ -697,7 +697,7 @@ class PixelZombieMacroEngine:
                     self._match_start = now
                     self._match_counted_this_end = False
                     self._last_v_tap_at = now
-                    self._last_key_tap_at = {k: now for k in ("q", "e", "r", "z", "t")}
+                    self._last_key_tap_at = {k: now for k in ("c", "q", "e", "r", "t")}
                     self._last_any_key_at = now
                     self._log("Entered match -> AFK auto-fire active.")
 
@@ -722,7 +722,7 @@ class PixelZombieMacroEngine:
                     self._status_line = "In Game: confirming Skip..."
                     return None
 
-                # Step 5b: Periodic action keys (V weapons, Q/E/R skills after delay, Z/T anytime alive)
+                # Step 5b: Periodic action keys (V weapons, C HP+20, T ultimate, Q/E/R skills after delay)
                 # Space individual key taps by >= 0.25s so Roblox never drops rapid back-to-back keys
                 if (now - self._last_any_key_at) >= 0.25:
                     if analysis.is_dead:
@@ -751,9 +751,9 @@ class PixelZombieMacroEngine:
                                 self._status_line = "In Game: tapped [V] weapon buy"
                                 return "TAP_V"
 
-                        # Priority 2: Extra keys Z, T (no diamonds), then diamond skills Q, E, R (after delay)
+                        # Priority 2: C (HP +20) & T (ultimate), then diamond skills Q, E, R (after delay)
                         schedule = [
-                            ("z", cfg.key_z_enabled, cfg.key_z_interval_sec, True),
+                            ("c", cfg.key_c_enabled, cfg.key_c_interval_sec, True),
                             ("t", cfg.key_t_enabled, cfg.key_t_interval_sec, True),
                             ("q", cfg.key_q_enabled, cfg.key_q_interval_sec, skills_unlocked),
                             ("e", cfg.key_e_enabled, cfg.key_e_interval_sec, skills_unlocked),

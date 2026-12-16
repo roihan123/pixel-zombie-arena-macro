@@ -347,10 +347,10 @@ class PixelSegment(tk.Frame):
 class PixelZombieMacroApp:
     KEY_SPECS = [
         ("v", "Weapons", "auto_buy_weapons", "weapon_buy_interval_sec"),
+        ("c", "HP +20", "key_c_enabled", "key_c_interval_sec"),
         ("q", "Bunker", "key_q_enabled", "key_q_interval_sec"),
         ("e", "Turret", "key_e_enabled", "key_e_interval_sec"),
         ("r", "Drone", "key_r_enabled", "key_r_interval_sec"),
-        ("z", "Extra", "key_z_enabled", "key_z_interval_sec"),
         ("t", "Ultimate", "key_t_enabled", "key_t_interval_sec"),
     ]
 
@@ -716,7 +716,7 @@ class PixelZombieMacroApp:
         tk.Label(hdr, text="Taps", width=5, font=FONT_MONO_SM, fg=PAL["muted"], bg=PAL["panel"], anchor="e").pack(side="right")
         tk.Label(hdr, text="Interval", font=FONT_MONO_SM, fg=PAL["muted"], bg=PAL["panel"]).pack(side="right", padx=(0, 14))
 
-        # 6 action key rows: V, Q, E, R, Z, T
+        # 6 action key rows: V, C, Q, E, R, T
         for key, role, _en, _iv in self.KEY_SPECS:
             en_var, iv_var = self.key_vars[key]
             row_border = tk.Frame(f, bg=PAL["border"], padx=1, pady=1)
