@@ -239,9 +239,12 @@ class ScreenAnalyzer:
         if 0.92 <= primary <= 1.08 and abs(primary - 1.0) >= 0.015:
             scales.append(1.0)
         elif primary < 0.92:
-            # At compact 600p/540p viewports, Roblox UIScale constraints can render
-            # modal controls 8-20% larger than strict linear h/1056 scaling.
-            scales.extend([primary * 0.95, primary * 1.08, primary * 1.18])
+            # At compact 600p/540p viewports, Roblox UIScale / MinSize clamps can render
+            # modal controls 20-45% larger than strict linear h/1056 scaling (e.g. ~0.73 at 600p).
+            for mult in (0.95, 1.08, 1.18, 1.30, 1.42):
+                sc = primary * mult
+                if sc <= 1.02:
+                    scales.append(sc)
         elif primary > 1.08:
             scales.extend([primary * 0.96, primary * 1.04])
         return scales
@@ -407,13 +410,13 @@ class ScreenAnalyzer:
         # ------------------------------------------------------------------
         # 5. SQUAD SETUP modal (Hard difficulty + Wait for a full squad)
         # ------------------------------------------------------------------
-        hit_leave = self._match(work, "squad_leave", (0.48, 0.48, 0.76, 0.78), 0.72, scales)
-        hit_h_off = self._match(work, "squad_hard_off", (0.34, 0.68, 0.58, 0.92), 0.70, scales)
-        hit_h_on = self._match(work, "squad_hard_on", (0.34, 0.68, 0.58, 0.92), 0.70, scales)
-        hit_n_off = self._match(work, "squad_normal_off", (0.30, 0.68, 0.48, 0.92), 0.70, scales)
-        hit_n_on = self._match(work, "squad_normal_on", (0.30, 0.68, 0.48, 0.92), 0.70, scales)
-        hit_w_off = self._match(work, "squad_wait_off", (0.34, 0.74, 0.68, 0.96), 0.70, scales)
-        hit_w_on = self._match(work, "squad_wait_on", (0.34, 0.74, 0.68, 0.96), 0.70, scales)
+        hit_leave = self._match(work, "squad_leave", (0.46, 0.42, 0.78, 0.78), 0.72, scales)
+        hit_h_off = self._match(work, "squad_hard_off", (0.34, 0.64, 0.58, 0.92), 0.70, scales)
+        hit_h_on = self._match(work, "squad_hard_on", (0.34, 0.64, 0.58, 0.92), 0.70, scales)
+        hit_n_off = self._match(work, "squad_normal_off", (0.28, 0.64, 0.48, 0.92), 0.70, scales)
+        hit_n_on = self._match(work, "squad_normal_on", (0.28, 0.64, 0.48, 0.92), 0.70, scales)
+        hit_w_off = self._match(work, "squad_wait_off", (0.30, 0.70, 0.70, 0.96), 0.70, scales)
+        hit_w_on = self._match(work, "squad_wait_on", (0.30, 0.70, 0.70, 0.96), 0.70, scales)
 
         for k, h in (
             ("squad_leave", hit_leave),

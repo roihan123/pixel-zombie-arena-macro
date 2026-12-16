@@ -538,10 +538,61 @@ def test_bunker_auto_enter(analyzer: ScreenAnalyzer) -> None:
     print("PASS: Green [F] Enter Bunker vs Red [F] Exit Bunker detection & auto-enter state machine verified!")
 
 
+def test_compact_clamped_squad_wait(analyzer: ScreenAnalyzer) -> None:
+    print("\n=== 7. Testing compact 600p/540p Roblox-clamped Squad Setup ('Wait for a full squad') ===")
+    tpl_leave = cv2.imread(str(analyzer.templates_dir / "squad_leave.png"), cv2.IMREAD_COLOR)
+    tpl_hard_on = cv2.imread(str(analyzer.templates_dir / "squad_hard_on.png"), cv2.IMREAD_COLOR)
+    tpl_wait_off = cv2.imread(str(analyzer.templates_dir / "squad_wait_off.png"), cv2.IMREAD_COLOR)
+    tpl_wait_on = cv2.imread(str(analyzer.templates_dir / "squad_wait_on.png"), cv2.IMREAD_COLOR)
+
+    # Simulate Roblox MinSize clamp (~0.73 scale modal rendered inside 1066x600 and 960x540 viewports)
+    for w, h in ((1066, 600), (960, 540)):
+        for wait_green in (False, True):
+            canvas = np.full((h, w, 3), 26, dtype=np.uint8)
+            sc = 0.73
+            def paste(tpl: np.ndarray, cx_norm: float, cy_norm: float) -> Tuple[int, int, int, int]:
+                tw, th = int(round(tpl.shape[1] * sc)), int(round(tpl.shape[0] * sc))
+                rt = cv2.resize(tpl, (tw, th), interpolation=cv2.INTER_AREA)
+                x = int(round(w * cx_norm)) - tw // 2
+                y = int(round(h * cy_norm)) - th // 2
+                canvas[y:y + th, x:x + tw] = rt
+                return (x, y, tw, th)
+
+            paste(tpl_leave, 0.64, 0.57)
+            paste(tpl_hard_on, 0.44, 0.77)
+            # Draw full grey or green bar behind Wait text just like in-game
+            bar_x1, bar_x2 = int(w * 0.34), int(w * 0.66)
+            bar_y1, bar_y2 = int(h * 0.81), int(h * 0.855)
+            bar_bgr = (33, 198, 56) if wait_green else (105, 82, 72)
+            canvas[bar_y1:bar_y2, bar_x1:bar_x2] = bar_bgr
+            wx, wy, ww, wh = paste(tpl_wait_on if wait_green else tpl_wait_off, 0.50, 0.832)
+
+            an = analyzer.analyze(canvas)
+            assert an.state == GameState.SQUAD_SETUP, f"{w}x{h} green={wait_green}: got {an.state}"
+            assert an.squad_hard_on is True
+            assert an.squad_wait_xy is not None, f"{w}x{h} green={wait_green}: wait_xy is None ({an.debug_scores})"
+            assert an.squad_wait_on == wait_green, f"{w}x{h} green={wait_green}: squad_wait_on={an.squad_wait_on}"
+
+            mock = MockInputs()
+            eng = PixelZombieMacroEngine(
+                config=MacroConfig(hard_mode=True, wait_full_squad=True),
+                analyzer=analyzer,
+                inputs=mock,
+            )
+            act = eng.step(canvas, an, (0, 0, w, h), now=10.0)
+            if not wait_green:
+                assert act == "CLICK_WAIT_FULL", f"{w}x{h}: expected CLICK_WAIT_FULL, got {act}"
+                assert wx <= mock.actions[-1].x <= wx + ww and wy <= mock.actions[-1].y <= wy + wh
+            else:
+                assert act is None, f"{w}x{h}: already green Wait must NOT be clicked again (got {act})"
+    print("PASS: Compact 600p/540p Roblox-clamped Squad Setup ('Wait for a full squad' OFF & GREEN) verified!")
+
+
 if __name__ == "__main__":
     analyzer = ScreenAnalyzer()
     test_fps_cap_and_rejoin_watchdog(analyzer)
     test_bunker_auto_enter(analyzer)
+    test_compact_clamped_squad_wait(analyzer)
     if SCRATCH is not None and SCRATCH.exists():
         test_video_frames(analyzer)
         test_multiresolution(analyzer)
