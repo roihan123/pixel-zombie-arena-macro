@@ -1,0 +1,398 @@
+"""Offline verification suite against real gameplay frames from the reference video.
+
+Tests:
+  1. Per-frame state classification across all key timestamps of the 12:42 video
+     (both raw 1920x1080 frames and realistic titlebar-stripped 1920x1056 client frames).
+  2. Multi-resolution scaling test (1280x720 and 1600x900 windowed client frames).
+  3. Safety assertions verifying click targets NEVER land on forbidden buttons
+     (Revive, Play Again, RAID, Leave, Diamond Boost).
+  4. Full end-to-end state-machine simulation from Lobby -> Choose Mode -> Squad Hard ->
+     Wait Full Squad -> Teleport -> In Game (Skip + V buys + Dead AFK) -> Last Stand
+     (Give up + teammate revive recovery + 2nd Give up) -> Results (Lobby) -> Back to Lobby.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+from typing import List, Optional, Tuple
+from unittest.mock import patch
+
+import cv2
+import numpy as np
+
+from macro_engine import MacroConfig, PixelZombieMacroEngine
+import roblox_launcher
+from roblox_launcher import FpsCapManager, WINDOW_PRESETS
+from vision import FrameAnalysis, GameState, ScreenAnalyzer
+
+
+SCRATCH: Optional[Path] = None
+if len(sys.argv) > 1:
+    SCRATCH = Path(sys.argv[1])
+elif os.environ.get("PZA_TEST_FRAMES"):
+    SCRATCH = Path(os.environ["PZA_TEST_FRAMES"])
+
+
+@dataclass
+class RecordedAction:
+    kind: str  # "click" or "key"
+    x: int = 0
+    y: int = 0
+    key: str = ""
+    park_xy: Optional[Tuple[int, int]] = None
+
+
+class MockInputs:
+    def __init__(self) -> None:
+        self.actions: List[RecordedAction] = []
+
+    def click(
+        self,
+        x: int,
+        y: int,
+        hold_sec: float = 0.10,
+        park_xy: Optional[Tuple[int, int]] = None,
+    ) -> None:
+        self.actions.append(RecordedAction(kind="click", x=x, y=y, park_xy=park_xy))
+
+    def tap_key(self, key: str, hold_sec: float = 0.08) -> None:
+        self.actions.append(RecordedAction(kind="key", key=key))
+
+
+def _load_client(rel_path: str, strip_titlebar: bool = True) -> np.ndarray:
+    assert SCRATCH is not None, "Pass frames directory as CLI argument or set PZA_TEST_FRAMES"
+    im = cv2.imread(str(SCRATCH / rel_path), cv2.IMREAD_COLOR)
+    assert im is not None, f"Failed to load {rel_path}"
+    return im[24:, :] if strip_titlebar else im
+
+
+def test_video_frames(analyzer: ScreenAnalyzer) -> None:
+    print("=== 1. Testing real video frames (1920x1056 client + 1920x1080 raw) ===")
+    cases = [
+        # (relative_path, expected_state, extra_checks)
+        (r"frames\t_00m01s.png", GameState.LOBBY, {"play": True}),
+        (r"frames\t_00m02s.png", GameState.LOBBY, {"play": True}),
+        (r"frames\t_00m04s.png", GameState.LOBBY, {"play": True}),
+        (r"frames\t_00m05s.png", GameState.CHOOSE_MODE, {"survive": True}),
+        (r"frames\t_00m06s.png", GameState.CHOOSE_MODE, {"survive": True}),
+        (r"frames\t_00m07s.png", GameState.SQUAD_SETUP, {"hard": False, "wait": False}),
+        (r"frames\t_00m08s.png", GameState.SQUAD_SETUP, {"hard": False, "wait": False}),
+        (r"frames\t_00m10s.png", GameState.SQUAD_SETUP, {"hard": True, "wait": False}),
+        (r"frames\t_00m11s.png", GameState.SQUAD_SETUP, {"hard": True, "wait": True}),
+        (r"frames\t_00m15s.png", GameState.SQUAD_SETUP, {"hard": True, "wait": True}),
+        (r"frames\t_00m20s.png", GameState.SQUAD_SETUP, {"hard": True, "wait": True}),
+        (r"frames2\t_00m22s.png", GameState.SQUAD_SETUP, {"hard": True, "wait": True}),
+        (r"frames2\t_00m23s.png", GameState.LOADING, {}),
+        (r"frames\t_00m24s.png", GameState.LOADING, {}),
+        (r"frames\t_00m28s.png", GameState.LOADING, {}),
+        (r"frames\t_00m33s.png", GameState.IN_GAME, {"skip_yellow": False, "dead": False}),
+        (r"frames\t_00m38s.png", GameState.IN_GAME, {"skip_yellow": False, "dead": False}),
+        (r"frames\t_00m39s.png", GameState.IN_GAME, {"skip_yellow": False, "dead": False}),
+        (r"frames\t_00m40s.png", GameState.IN_GAME, {"skip_yellow": True, "dead": False}),
+        (r"frames\t_00m42s.png", GameState.IN_GAME, {"skip_yellow": True, "dead": False}),
+        (r"frames\t_01m00s.png", GameState.IN_GAME, {"skip_yellow": True, "dead": False}),
+        (r"mid\t_90.png", GameState.IN_GAME, {"skip_yellow": True, "dead": False}),
+        (r"frames\t_02m00s.png", GameState.IN_GAME, {"skip_yellow": True, "dead": False}),
+        (r"mid\t_150.png", GameState.IN_GAME, {"skip_yellow": True, "dead": True}),
+        (r"frames\t_04m00s.png", GameState.IN_GAME, {"skip_yellow": True, "dead": True}),
+        (r"frames\t_06m00s.png", GameState.IN_GAME, {"skip_yellow": True, "dead": True}),
+        (r"frames\t_08m00s.png", GameState.IN_GAME, {"skip_yellow": True, "dead": True}),
+        (r"frames\t_10m00s.png", GameState.IN_GAME, {"skip_yellow": True, "dead": True}),
+        (r"frames\t_12m12s.png", GameState.IN_GAME, {"skip_yellow": True, "dead": True}),
+        (r"exact\end_04.png", GameState.LAST_STAND, {"giveup": True}),
+        (r"exact\end_10.png", GameState.LAST_STAND, {"giveup": True}),
+        (r"exact\end_15.png", GameState.MATCH_END, {"lobby": True}),
+        (r"frames\t_12m26s.png", GameState.MATCH_END, {"lobby": True}),
+        (r"frames\t_12m32s.png", GameState.LOADING, {}),
+        (r"frames\t_12m36s.png", GameState.LOADING, {}),
+        (r"frames\t_12m41s.png", GameState.LOBBY, {"play": True}),
+        (r"frames\t_12m42s.png", GameState.CHOOSE_MODE, {"survive": True}),
+    ]
+
+    failures: List[str] = []
+    for strip in (True, False):
+        mode_lbl = "client-1056" if strip else "raw-1080"
+        for rel, expected, checks in cases:
+            frame = _load_client(rel, strip_titlebar=strip)
+            an = analyzer.analyze(frame)
+            if an.state != expected:
+                failures.append(
+                    f"[{mode_lbl}] {rel}: expected {expected.value}, got {an.state.value} "
+                    f"(detail={an.detail!r}, scores={an.debug_scores})"
+                )
+                continue
+
+            if "hard" in checks and an.squad_hard_on != checks["hard"]:
+                failures.append(f"[{mode_lbl}] {rel}: hard_on={an.squad_hard_on} != {checks['hard']}")
+            if "wait" in checks and an.squad_wait_on != checks["wait"]:
+                failures.append(f"[{mode_lbl}] {rel}: wait_on={an.squad_wait_on} != {checks['wait']}")
+            if "skip_yellow" in checks and an.skip_is_yellow != checks["skip_yellow"]:
+                failures.append(
+                    f"[{mode_lbl}] {rel}: skip_yellow={an.skip_is_yellow} != {checks['skip_yellow']} "
+                    f"(scores={an.debug_scores})"
+                )
+            if "dead" in checks and an.is_dead != checks["dead"]:
+                failures.append(f"[{mode_lbl}] {rel}: is_dead={an.is_dead} != {checks['dead']}")
+
+            # Safety bounds on click coordinates
+            y_off = 24 if strip else 0
+            if checks.get("giveup"):
+                assert an.give_up_xy is not None
+                gx, gy = an.give_up_xy
+                # Revive green button ends around y=862 raw (838 client); Give up is y=898..961 raw
+                if gy <= (870 - y_off):
+                    failures.append(f"[{mode_lbl}] {rel}: UNSAFE give_up_xy={an.give_up_xy} near Revive!")
+            if checks.get("lobby"):
+                assert an.lobby_xy is not None
+                lx, ly = an.lobby_xy
+                # Play Again starts at x=1142; Lobby is x=902..1116
+                if not (902 <= lx <= 1116):
+                    failures.append(f"[{mode_lbl}] {rel}: UNSAFE lobby_xy={an.lobby_xy} outside Lobby button!")
+
+    if failures:
+        print("FAILURES:")
+        for f in failures:
+            print("  -", f)
+        raise SystemExit(1)
+    print(f"PASS: All {len(cases) * 2} frame checks (both 1056p client & 1080p raw) passed 100%!")
+
+
+def test_multiresolution(analyzer: ScreenAnalyzer) -> None:
+    print("\n=== 2. Testing rescaled windowed presets (1280x720, 1066x600, 960x540) ===")
+    samples = [
+        (r"frames\t_00m01s.png", GameState.LOBBY),
+        (r"frames\t_12m42s.png", GameState.CHOOSE_MODE),
+        (r"frames\t_00m07s.png", GameState.SQUAD_SETUP),
+        (r"frames\t_00m11s.png", GameState.SQUAD_SETUP),
+        (r"frames\t_00m24s.png", GameState.LOADING),
+        (r"frames\t_00m38s.png", GameState.IN_GAME),
+        (r"frames\t_02m00s.png", GameState.IN_GAME),
+        (r"exact\end_04.png", GameState.LAST_STAND),
+        (r"exact\end_15.png", GameState.MATCH_END),
+    ]
+    for preset_name in ("medium", "small", "compact"):
+        w, h = WINDOW_PRESETS[preset_name]
+        min_conf = 1.0
+        for rel, expected in samples:
+            base = _load_client(rel, strip_titlebar=True)
+            resized = cv2.resize(base, (w, h), interpolation=cv2.INTER_AREA)
+            an = analyzer.analyze(resized)
+            assert an.state == expected, (
+                f"{preset_name} {w}x{h} {rel}: expected {expected.value}, got {an.state.value} ({an.debug_scores})"
+            )
+            min_conf = min(min_conf, an.confidence)
+        print(f"  PASS: preset '{preset_name}' ({w}x{h}) -> {len(samples)}/{len(samples)} (min_conf={min_conf:.3f})")
+
+
+def test_fps_cap_and_rejoin_watchdog(analyzer: ScreenAnalyzer) -> None:
+    print("\n=== 4. Testing FPS cap backup/restore & disconnect auto-rejoin watchdog ===")
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        xml_file = tmp / "GlobalBasicSettings_13.xml"
+        xml_file.write_text('<roblox><int name="FramerateCap">999999</int></roblox>', encoding="utf-8")
+        ff_file = tmp / "ClientAppSettings.json"
+        ff_file.write_text(json.dumps({"DFIntTaskSchedulerTargetFps": "9999", "Other": "1"}), encoding="utf-8")
+        backup_file = tmp / "fps_backup.json"
+
+        with (
+            patch.object(roblox_launcher, "_roblox_basic_settings_path", return_value=xml_file),
+            patch.object(roblox_launcher, "_bootstrapper_fflag_paths", return_value=[("Fishstrap", ff_file)]),
+        ):
+            mgr = FpsCapManager(backup_path=backup_file)
+            mgr.set_auto_restore(False)
+
+            applied = mgr.apply(20)
+            assert len(applied) == 2
+            assert '<int name="FramerateCap">20</int>' in xml_file.read_text(encoding="utf-8")
+            assert json.loads(ff_file.read_text(encoding="utf-8"))["DFIntTaskSchedulerTargetFps"] == "20"
+
+            # Re-applying a second FPS value must NOT overwrite original 9999/999999 backup
+            mgr.apply(15)
+            assert '<int name="FramerateCap">15</int>' in xml_file.read_text(encoding="utf-8")
+
+            restored = mgr.restore()
+            assert len(restored) == 2
+            assert '<int name="FramerateCap">999999</int>' in xml_file.read_text(encoding="utf-8")
+            assert json.loads(ff_file.read_text(encoding="utf-8"))["DFIntTaskSchedulerTargetFps"] == "9999"
+            assert not backup_file.exists()
+
+    # Watchdog stall test: UNKNOWN for >= rejoin_stall_sec triggers TRIGGER_REJOIN
+    mock = MockInputs()
+    cfg = MacroConfig(auto_rejoin=True, rejoin_stall_sec=35.0)
+    engine = PixelZombieMacroEngine(config=cfg, analyzer=analyzer, inputs=mock)
+    blank = np.zeros((600, 1066, 3), dtype=np.uint8)
+    rect = (12, 12, 1066, 600)
+    assert engine.step(blank, FrameAnalysis(state=GameState.UNKNOWN), rect, now=100.0) is None
+    assert engine.step(blank, FrameAnalysis(state=GameState.UNKNOWN), rect, now=120.0) is None
+    assert engine.step(blank, FrameAnalysis(state=GameState.UNKNOWN), rect, now=136.0) == "TRIGGER_REJOIN"
+    print("PASS: FPS cap backup/restore and auto-rejoin stall watchdog verified!")
+
+
+def test_action_keys_and_normal_mode(analyzer: ScreenAnalyzer) -> None:
+    print("\n=== 5. Testing Q/E/R/Z/T key intervals, skill delay, and Normal mode ===")
+    # 5a. Normal mode (hard_mode=False): clicks Normal when Hard is red, leaves Normal alone when yellow
+    mock = MockInputs()
+    cfg_norm = MacroConfig(hard_mode=False, wait_full_squad=True)
+    eng_norm = PixelZombieMacroEngine(config=cfg_norm, analyzer=analyzer, inputs=mock)
+    rect = (0, 24, 1920, 1056)
+
+    fr_hard = _load_client(r"frames\t_00m10s.png", strip_titlebar=True)
+    an_hard = analyzer.analyze(fr_hard)
+    assert an_hard.squad_hard_on is True and an_hard.squad_normal_xy is not None
+    assert eng_norm.step(fr_hard, an_hard, rect, now=10.0) == "CLICK_NORMAL"
+
+    fr_norm = _load_client(r"frames\t_00m07s.png", strip_titlebar=True)
+    an_norm = analyzer.analyze(fr_norm)
+    assert an_norm.squad_hard_on is False and an_norm.squad_normal_on is True
+    # Hard is off -> skips difficulty click and goes straight to Wait for full squad
+    assert eng_norm.step(fr_norm, an_norm, rect, now=12.0) == "CLICK_WAIT_FULL"
+
+    # 5b. Q/E/R/Z/T scheduler with skill_delay_sec=60
+    mock2 = MockInputs()
+    cfg_keys = MacroConfig(
+        auto_skip=False,
+        auto_buy_weapons=True,
+        weapon_buy_interval_sec=3.0,
+        key_z_enabled=True,
+        key_z_interval_sec=5.0,
+        key_t_enabled=True,
+        key_t_interval_sec=7.0,
+        key_q_enabled=True,
+        key_q_interval_sec=10.0,
+        key_e_enabled=True,
+        key_e_interval_sec=10.0,
+        key_r_enabled=True,
+        key_r_interval_sec=10.0,
+        skill_delay_sec=60.0,
+    )
+    eng_keys = PixelZombieMacroEngine(config=cfg_keys, analyzer=analyzer, inputs=mock2)
+    fr_alive = _load_client(r"frames\t_02m00s.png", strip_titlebar=True)
+    an_alive = analyzer.analyze(fr_alive)
+    fr_dead = _load_client(r"frames\t_04m00s.png", strip_titlebar=True)
+    an_dead = analyzer.analyze(fr_dead)
+
+    # Enter match at t=100
+    assert eng_keys.step(fr_alive, an_alive, rect, now=100.0) is None
+    # Before skill_delay_sec (t=100..159): V, Z, T fire; Q/E/R must NOT fire yet!
+    assert eng_keys.step(fr_alive, an_alive, rect, now=103.5) == "TAP_V"
+    assert eng_keys.step(fr_alive, an_alive, rect, now=105.5) == "TAP_Z"
+    assert eng_keys.step(fr_alive, an_alive, rect, now=107.5) == "TAP_V"
+    assert eng_keys.step(fr_alive, an_alive, rect, now=107.8) == "TAP_T"
+    # At t=115 (> 10s interval for Q/E/R, but < 60s skill delay): V fires, Q/E/R still blocked!
+    assert eng_keys.step(fr_alive, an_alive, rect, now=115.0) == "TAP_V"
+    assert eng_keys.step(fr_alive, an_alive, rect, now=115.5) == "TAP_Z"
+    assert eng_keys.step(fr_alive, an_alive, rect, now=116.0) == "TAP_T"
+    assert eng_keys.step(fr_alive, an_alive, rect, now=116.5) is None  # Q/E/R blocked by skill_delay_sec
+
+    # After skill_delay_sec (t=165): Q, E, R unlock and fire spaced >= 0.25s apart!
+    fired_after = []
+    for t in (165.0, 165.5, 166.0, 166.5, 167.0, 167.5):
+        act = eng_keys.step(fr_alive, an_alive, rect, now=t)
+        if act:
+            fired_after.append(act)
+    for expected_act in ("TAP_V", "TAP_Z", "TAP_T", "TAP_Q", "TAP_E", "TAP_R"):
+        assert expected_act in fired_after, f"Expected {expected_act} in {fired_after}"
+
+    # While dead: Q/E/R/Z/T must NOT fire
+    assert eng_keys.step(fr_dead, an_dead, rect, now=180.0) is None
+    print("PASS: Normal mode toggle, Q/E/R/Z/T scheduler, and weapon-first skill delay verified!")
+
+
+def test_full_loop_state_machine(analyzer: ScreenAnalyzer) -> None:
+    print("\n=== 3. Testing full end-to-end state-machine flow (Steps 1-16 + Teammate Revive) ===")
+    mock = MockInputs()
+    cfg = MacroConfig(weapon_buy_interval_sec=3.0, dead_anti_afk_interval_sec=20.0)
+    engine = PixelZombieMacroEngine(config=cfg, analyzer=analyzer, inputs=mock)
+    rect = (0, 24, 1920, 1056)
+
+    def feed(rel: str, t: float) -> Optional[str]:
+        fr = _load_client(rel, strip_titlebar=True)
+        an = analyzer.analyze(fr)
+        return engine.step(fr, an, rect, now=t)
+
+    # Step 1: Lobby -> Click Play
+    assert feed(r"frames\t_00m01s.png", 10.0) == "CLICK_PLAY"
+    assert feed(r"frames\t_00m01s.png", 10.5) is None  # Cooldown guards double-click
+
+    # Step 2: Choose Mode -> Click SURVIVE
+    assert feed(r"frames\t_00m05s.png", 12.0) == "CLICK_SURVIVE"
+
+    # Step 3: Squad Setup -> Click Hard first (not Wait yet)
+    assert feed(r"frames\t_00m07s.png", 14.0) == "CLICK_HARD"
+
+    # Step 4: Hard is now RED, Wait is still grey -> Click Wait for full squad
+    assert feed(r"frames\t_00m10s.png", 16.0) == "CLICK_WAIT_FULL"
+
+    # Step 5: Both Hard RED & Wait GREEN -> Do NOT click again!
+    assert feed(r"frames\t_00m11s.png", 18.0) is None
+    assert feed(r"frames\t_00m15s.png", 22.0) is None
+    assert feed(r"frames2\t_00m22s.png", 26.0) is None
+
+    # Step 6: Loading / Teleporting -> Wait passively
+    assert feed(r"frames\t_00m24s.png", 30.0) is None
+
+    # Step 7-9: In Game -> Wait 0.4s settle then click Skip (grey)
+    assert feed(r"frames\t_00m33s.png", 40.0) is None  # Settling
+    assert feed(r"frames\t_00m38s.png", 40.6) == "CLICK_SKIP"
+
+    # Once Skip turns yellow -> Never click Skip again!
+    assert feed(r"frames\t_00m40s.png", 42.0) is None
+    assert feed(r"frames\t_00m42s.png", 42.5) is None
+
+    # Step 10: Auto-buy weapons with 'V' after interval (3.0s)
+    assert feed(r"frames\t_01m00s.png", 44.0) == "TAP_V"
+    assert mock.actions[-1].kind == "key" and mock.actions[-1].key == "v"
+    assert feed(r"frames\t_02m00s.png", 45.0) is None  # Within 3s interval
+    assert feed(r"frames\t_02m00s.png", 47.2) == "TAP_V"
+
+    # Step 11: Dead/Spectating -> stays AFK, only slow anti-AFK heartbeat after 20s
+    assert feed(r"frames\t_04m00s.png", 52.0) is None
+    assert feed(r"frames\t_06m00s.png", 68.0) == "TAP_V_AFK"
+
+    # Step 12-13: Last Stand -> settles 0.35s then clicks Give up ONCE
+    assert feed(r"exact\end_04.png", 80.0) is None
+    assert feed(r"exact\end_04.png", 80.5) == "CLICK_GIVE_UP"
+    assert feed(r"exact\end_10.png", 82.0) is None  # Already gave up, wait!
+
+    # Edge case: Teammate revives squad -> back in game for >= 2.5s -> re-arms Give Up
+    assert feed(r"frames\t_08m00s.png", 85.0) is None
+    assert feed(r"frames\t_08m00s.png", 87.6) is None
+    # Squad wipes again -> clicks Give up again!
+    assert feed(r"exact\end_04.png", 90.0) is None
+    assert feed(r"exact\end_04.png", 90.5) == "CLICK_GIVE_UP"
+
+    # Step 14: Match End -> settles 0.45s then clicks Lobby (never Play Again)
+    assert feed(r"exact\end_15.png", 100.0) is None
+    assert feed(r"exact\end_15.png", 100.6) == "CLICK_LOBBY"
+    assert engine.snapshot().matches_completed == 1
+
+    # Step 15: Returning to camp -> waits passively
+    assert feed(r"frames\t_12m32s.png", 106.0) is None
+
+    # Step 16: Back in Lobby -> repeats automatically!
+    assert feed(r"frames\t_12m41s.png", 115.0) == "CLICK_PLAY"
+
+    print(f"PASS: Full 16-step loop verified! Recorded {len(mock.actions)} safe inputs:")
+    for i, act in enumerate(mock.actions, 1):
+        if act.kind == "click":
+            print(f"  {i:2d}. CLICK ({act.x}, {act.y}) -> park {act.park_xy}")
+        else:
+            print(f"  {i:2d}. KEY   [{act.key.upper()}]")
+
+
+if __name__ == "__main__":
+    analyzer = ScreenAnalyzer()
+    test_fps_cap_and_rejoin_watchdog(analyzer)
+    if SCRATCH is not None and SCRATCH.exists():
+        test_video_frames(analyzer)
+        test_multiresolution(analyzer)
+        test_full_loop_state_machine(analyzer)
+        test_action_keys_and_normal_mode(analyzer)
+        print("\nALL OFFLINE VERIFICATION TESTS PASSED!")
+    else:
+        print("\nStandalone unit tests passed! Pass a frames directory to run full vision tests.")

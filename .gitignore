@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.pyo
+build/
+dist/
+config.json
+fps_backup.json
+.venv/
+venv/
+*.log
