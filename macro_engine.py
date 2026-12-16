@@ -64,6 +64,7 @@ class MacroConfig:
     hard_mode: bool = True
     wait_full_squad: bool = True
     auto_skip: bool = True
+    auto_enter_bunker: bool = True
 
     # In-game action keys (V = weapons, C = HP +20, Q/E/R = skills, T = ultimate)
     auto_buy_weapons: bool = True
@@ -219,6 +220,8 @@ class PixelZombieMacroEngine:
         self._last_v_tap_at = 0.0
         self._last_key_tap_at: Dict[str, float] = {}
         self._last_any_key_at = 0.0
+        self._last_bunker_enter_at = 0.0
+        self._bunker_enter_attempts = 0
         self._gave_up_this_wipe = False
         self._give_up_clicked_at = 0.0
         self._give_up_retries = 0
@@ -344,6 +347,8 @@ class PixelZombieMacroEngine:
             self._in_active_match = False
             self._match_counted_this_end = False
             self._gave_up_this_wipe = False
+            self._last_bunker_enter_at = 0.0
+            self._bunker_enter_attempts = 0
             self._status_line = "Stopped. Press F8 to start."
             if was_running:
                 self._log("Macro STOPPED (emergency stop).")
@@ -586,6 +591,8 @@ class PixelZombieMacroEngine:
                 self._match_counted_this_end = False
                 self._gave_up_this_wipe = False
                 self._give_up_retries = 0
+                self._last_bunker_enter_at = 0.0
+                self._bunker_enter_attempts = 0
                 self._popup_claim_attempts = 0
                 if analysis.play_xy and since_click >= 1.5 and self._state_streak >= 1:
                     self._status_line = "Lobby: clicking Play"
@@ -699,6 +706,8 @@ class PixelZombieMacroEngine:
                     self._last_v_tap_at = now
                     self._last_key_tap_at = {k: now for k in ("c", "q", "e", "r", "t")}
                     self._last_any_key_at = now
+                    self._last_bunker_enter_at = 0.0
+                    self._bunker_enter_attempts = 0
                     self._log("Entered match -> AFK auto-fire active.")
 
                 # If a teammate revived during Last Stand, we're back in-game -> re-arm Give Up
@@ -722,7 +731,28 @@ class PixelZombieMacroEngine:
                     self._status_line = "In Game: confirming Skip..."
                     return None
 
-                # Step 5b: Periodic action keys (V weapons, C HP+20, T ultimate, Q/E/R skills after delay)
+                # Step 5b: Auto-enter bunker when green '[F] Enter Bunker' appears
+                # (Never clicks or presses F when red '[F] Exit Bunker' is active)
+                if analysis.in_bunker or analysis.bunker_enter_xy is None:
+                    self._bunker_enter_attempts = 0
+                elif cfg.auto_enter_bunker and not analysis.is_dead:
+                    since_bunker = now - self._last_bunker_enter_at
+                    if since_click >= 1.5 and since_bunker >= 1.8 and (now - self._last_any_key_at) >= 0.35:
+                        self._last_bunker_enter_at = now
+                        attempt = self._bunker_enter_attempts
+                        self._bunker_enter_attempts += 1
+                        if attempt % 2 == 0:
+                            self._status_line = "In Game: clicking [F] Enter Bunker"
+                            self._log("Bunker detected -> clicking [F] Enter Bunker.")
+                            self._click_frame_xy(analysis.bunker_enter_xy, client_rect, now)
+                            return "CLICK_ENTER_BUNKER"
+                        self._last_any_key_at = now
+                        self._status_line = "In Game: pressing [F] to enter bunker"
+                        self._log("Enter Bunker still green -> pressing [F].")
+                        self.inputs.tap_key("f", hold_sec=0.08)
+                        return "TAP_F_BUNKER"
+
+                # Step 5c: Periodic action keys (V weapons, C HP+20, T ultimate, Q/E/R skills after delay)
                 # Space individual key taps by >= 0.25s so Roblox never drops rapid back-to-back keys
                 if (now - self._last_any_key_at) >= 0.25:
                     if analysis.is_dead:
@@ -774,6 +804,9 @@ class PixelZombieMacroEngine:
 
                 if analysis.is_dead:
                     self._status_line = "Dead / Spectating: waiting for squad wipe"
+                elif analysis.in_bunker:
+                    skip_lbl = "Skip ON" if analysis.skip_is_yellow else "Skip OFF"
+                    self._status_line = f"In Game (In Bunker, {skip_lbl})"
                 else:
                     skip_lbl = "Skip ON" if analysis.skip_is_yellow else "Skip OFF"
                     self._status_line = f"In Game ({skip_lbl})"

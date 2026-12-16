@@ -91,6 +91,8 @@ class FrameAnalysis:
     skip_is_yellow: bool = False
     skip_xy: Optional[Tuple[int, int]] = None
     is_dead: bool = False
+    bunker_enter_xy: Optional[Tuple[int, int]] = None
+    in_bunker: bool = False
 
     # End-of-match targets (never includes Revive or Play Again)
     give_up_xy: Optional[Tuple[int, int]] = None
@@ -185,6 +187,8 @@ class ScreenAnalyzer:
         "popup_close_x",
         "popup_lets_go",
         "popup_claim",
+        "bunker_enter",
+        "bunker_exit",
     )
 
     def __init__(self, templates_dir: Optional[Path] = None) -> None:
@@ -566,8 +570,51 @@ class ScreenAnalyzer:
                 out.is_dead = True
                 out.debug_scores["dead_spectate"] = hit_dead.score
 
+            # Bunker prompt (bottom-center): check RED '[F] Exit Bunker' FIRST so we never
+            # misclick/toggle out of a bunker, then check GREEN '[F] Enter Bunker'.
+            if not out.is_dead:
+                bunker_roi = (0.28, 0.62, 0.72, 0.92)
+                bunker_pre, _, _ = _roi_slice(work, bunker_roi)
+                pre_red = _red_ratio(bunker_pre)
+                pre_green = _green_ratio(bunker_pre)
+                if pre_red >= 0.015 or pre_green >= 0.015:
+                    bunker_scales = list(scales)
+                    fixed_600 = 600.0 / REF_CLIENT_H
+                    for extra_sc in (fixed_600, ui_scale * 0.85, ui_scale * 0.72):
+                        if 0.40 <= extra_sc <= 1.30 and all(abs(extra_sc - s) >= 0.04 for s in bunker_scales):
+                            bunker_scales.append(extra_sc)
+
+                    if pre_red >= 0.015:
+                        hit_b_exit = self._match(work, "bunker_exit", bunker_roi, 0.68, bunker_scales)
+                        if hit_b_exit is not None:
+                            ex_patch = _crop_box(frame, *hit_b_exit.box)
+                            ex_r = _red_ratio(ex_patch)
+                            ex_g = _green_ratio(ex_patch)
+                            out.debug_scores["bunker_exit"] = hit_b_exit.score
+                            out.debug_scores["bunker_exit_red"] = ex_r
+                            if ex_r >= 0.40 and ex_g < 0.10:
+                                out.in_bunker = True
+
+                    if not out.in_bunker and pre_green >= 0.015:
+                        hit_b_enter = self._match(work, "bunker_enter", bunker_roi, 0.68, bunker_scales)
+                        if hit_b_enter is not None:
+                            en_patch = _crop_box(frame, *hit_b_enter.box)
+                            en_g = _green_ratio(en_patch)
+                            en_r = _red_ratio(en_patch)
+                            out.debug_scores["bunker_enter"] = hit_b_enter.score
+                            out.debug_scores["bunker_enter_green"] = en_g
+                            if en_g >= 0.40 and en_r < 0.08:
+                                out.bunker_enter_xy = hit_b_enter.center
+
             skip_str = "Skip YELLOW" if out.skip_is_yellow else ("Skip OFF" if out.skip_detected else "Skip ?")
-            life_str = "Dead/Spectating" if out.is_dead else "Alive"
+            if out.is_dead:
+                life_str = "Dead/Spectating"
+            elif out.in_bunker:
+                life_str = "In Bunker"
+            elif out.bunker_enter_xy is not None:
+                life_str = "Enter Bunker"
+            else:
+                life_str = "Alive"
             out.detail = f"In Game ({life_str}, {skip_str})"
             return out
 

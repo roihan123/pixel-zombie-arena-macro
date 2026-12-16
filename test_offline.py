@@ -138,6 +138,11 @@ def test_video_frames(analyzer: ScreenAnalyzer) -> None:
                 )
             if "dead" in checks and an.is_dead != checks["dead"]:
                 failures.append(f"[{mode_lbl}] {rel}: is_dead={an.is_dead} != {checks['dead']}")
+            if an.bunker_enter_xy is not None or an.in_bunker:
+                failures.append(
+                    f"[{mode_lbl}] {rel}: FALSE POSITIVE bunker detection "
+                    f"(enter={an.bunker_enter_xy}, in_bunker={an.in_bunker}, scores={an.debug_scores})"
+                )
 
             # Safety bounds on click coordinates
             y_off = 24 if strip else 0
@@ -408,9 +413,135 @@ def test_full_loop_state_machine(analyzer: ScreenAnalyzer) -> None:
             print(f"  {i:2d}. KEY   [{act.key.upper()}]")
 
 
+def test_bunker_auto_enter(analyzer: ScreenAnalyzer) -> None:
+    print("\n=== 6. Testing [F] Enter Bunker (green) vs [F] Exit Bunker (red) detection & state machine ===")
+    tpl_enter = cv2.imread(str(analyzer.templates_dir / "bunker_enter.png"), cv2.IMREAD_COLOR)
+    tpl_exit = cv2.imread(str(analyzer.templates_dir / "bunker_exit.png"), cv2.IMREAD_COLOR)
+    assert tpl_enter is not None and tpl_exit is not None
+
+    # Build a synthetic base IN_GAME frame from real HUD templates so this test also runs standalone
+    # (or uses real gameplay frames when SCRATCH is provided)
+    if SCRATCH is not None and (SCRATCH / r"frames\t_01m00s.png").exists():
+        base_1056 = _load_client(r"frames\t_01m00s.png", strip_titlebar=True)
+    else:
+        base_1056 = np.full((1056, 1920, 3), 64, dtype=np.uint8)
+        wave_t = cv2.imread(str(analyzer.templates_dir / "ingame_wave.png"), cv2.IMREAD_COLOR)
+        skip_t = cv2.imread(str(analyzer.templates_dir / "skip_skipping.png"), cv2.IMREAD_COLOR)
+        base_1056[110:110 + wave_t.shape[0], 910:910 + wave_t.shape[1]] = wave_t
+        base_1056[110:110 + skip_t.shape[0], 1160:1160 + skip_t.shape[1]] = skip_t
+
+    def _overlay_button(frame: np.ndarray, btn_tpl: np.ndarray, scale: float) -> Tuple[np.ndarray, Tuple[int, int, int, int]]:
+        out = frame.copy()
+        fh, fw = out.shape[:2]
+        bw = int(round(btn_tpl.shape[1] * scale))
+        bh = int(round(btn_tpl.shape[0] * scale))
+        btn = cv2.resize(btn_tpl, (bw, bh), interpolation=cv2.INTER_AREA if scale < 1.0 else cv2.INTER_CUBIC)
+        bx = (fw - bw) // 2
+        by = int(round(fh * 0.77)) - bh // 2
+        # Add 2px dark border like the real game button
+        cv2.rectangle(out, (bx - 2, by - 2), (bx + bw + 1, by + bh + 1), (27, 15, 17), 2)
+        out[by:by + bh, bx:bx + bw] = btn
+        return out, (bx, by, bw, bh)
+
+    # 6a. Test across 1920x1056 (linear AND fixed-600p size), 1280x720, 1066x600, 960x540
+    res_checks = [
+        ("1920x1056-linear", (1920, 1056), 1.0),
+        ("1920x1056-fixed600", (1920, 1056), 600.0 / 1056.0),
+        ("1280x720", (1280, 720), 720.0 / 1056.0),
+        ("1066x600", (1066, 600), 600.0 / 1056.0),
+        ("960x540", (960, 540), 540.0 / 1056.0),
+    ]
+    for lbl, (w, h), sc in res_checks:
+        bg = cv2.resize(base_1056, (w, h), interpolation=cv2.INTER_AREA) if (w, h) != (1920, 1056) else base_1056
+        fr_enter, (bx, by, bw, bh) = _overlay_button(bg, tpl_enter, sc)
+        an_enter = analyzer.analyze(fr_enter)
+        assert an_enter.state == GameState.IN_GAME, f"{lbl} enter state={an_enter.state}"
+        assert an_enter.bunker_enter_xy is not None and not an_enter.in_bunker, (
+            f"{lbl} failed green enter detection: {an_enter.debug_scores}"
+        )
+        ex, ey = an_enter.bunker_enter_xy
+        assert bx <= ex <= bx + bw and by <= ey <= by + bh, (
+            f"{lbl} enter click {an_enter.bunker_enter_xy} outside button {(bx, by, bw, bh)}"
+        )
+
+        fr_exit, _ = _overlay_button(bg, tpl_exit, sc)
+        an_exit = analyzer.analyze(fr_exit)
+        assert an_exit.state == GameState.IN_GAME, f"{lbl} exit state={an_exit.state}"
+        assert an_exit.in_bunker is True and an_exit.bunker_enter_xy is None, (
+            f"{lbl} MUST detect red Exit Bunker as in_bunker=True and NEVER bunker_enter_xy! ({an_exit.debug_scores})"
+        )
+
+    # 6b. State-machine test: spawn Q -> settle -> click Enter Bunker -> cooldown -> F fallback ->
+    #     turn red Exit Bunker (must NEVER click/press F!) -> bunker breaks -> re-enter cleanly
+    fr_plain = cv2.resize(base_1056, (1066, 600), interpolation=cv2.INTER_AREA)
+    fr_green, (bx, by, bw, bh) = _overlay_button(fr_plain, tpl_enter, 600.0 / 1056.0)
+    fr_red, _ = _overlay_button(fr_plain, tpl_exit, 600.0 / 1056.0)
+    an_plain = analyzer.analyze(fr_plain)
+    an_green = analyzer.analyze(fr_green)
+    an_red = analyzer.analyze(fr_red)
+
+    mock = MockInputs()
+    cfg = MacroConfig(
+        auto_skip=False,
+        auto_enter_bunker=True,
+        auto_buy_weapons=True,
+        weapon_buy_interval_sec=4.0,
+        key_q_enabled=True,
+        key_q_interval_sec=10.0,
+        skill_delay_sec=0.0,
+    )
+    eng = PixelZombieMacroEngine(config=cfg, analyzer=analyzer, inputs=mock)
+    rect = (12, 40, 1066, 600)
+
+    # Enter match at t=100
+    assert eng.step(fr_plain, an_plain, rect, now=100.0) is None
+    # Q spawns bunker at t=110.5 (after V at 104.5, 109.0)
+    assert eng.step(fr_plain, an_plain, rect, now=104.5) == "TAP_V"
+    assert eng.step(fr_plain, an_plain, rect, now=110.5) == "TAP_V"
+    assert eng.step(fr_plain, an_plain, rect, now=111.0) == "TAP_Q"
+    # 0.2s after Q -> waits >= 0.35s settle before clicking Enter Bunker
+    assert eng.step(fr_green, an_green, rect, now=111.2) is None
+    # 0.4s after Q -> clicks green [F] Enter Bunker inside button bounds!
+    assert eng.step(fr_green, an_green, rect, now=111.4) == "CLICK_ENTER_BUNKER"
+    act = mock.actions[-1]
+    assert act.kind == "click"
+    assert (rect[0] + bx) <= act.x <= (rect[0] + bx + bw)
+    assert (rect[1] + by) <= act.y <= (rect[1] + by + bh)
+
+    # Cooldown guard: within 1.8s while still green, must NOT double-click
+    assert eng.step(fr_green, an_green, rect, now=112.5) is None
+    # If still green after 1.8s (e.g. click dropped), falls back to pressing [F]
+    assert eng.step(fr_green, an_green, rect, now=113.4) == "TAP_F_BUNKER"
+    assert mock.actions[-1].kind == "key" and mock.actions[-1].key == "f"
+
+    # Once entered -> button turns RED ([F] Exit Bunker): must NEVER click or press F!
+    for t in (114.0, 116.0, 118.0, 120.5, 125.0):
+        res = eng.step(fr_red, an_red, rect, now=t)
+        assert res not in ("CLICK_ENTER_BUNKER", "TAP_F_BUNKER"), f"Unsafe action inside bunker at t={t}: {res}"
+    # Verify V weapon buy still worked while safely inside bunker
+    assert any(a.kind == "key" and a.key == "v" for a in mock.actions[-4:])
+
+    # Bunker breaks (no prompt) -> new bunker appears -> clicks Enter Bunker again!
+    assert eng.step(fr_plain, an_plain, rect, now=130.0) in (None, "TAP_V", "TAP_Q")
+    assert eng.step(fr_green, an_green, rect, now=132.0) == "CLICK_ENTER_BUNKER"
+
+    # When auto_enter_bunker=False -> never enters bunker
+    mock_off = MockInputs()
+    eng_off = PixelZombieMacroEngine(
+        config=MacroConfig(auto_skip=False, auto_enter_bunker=False, auto_buy_weapons=False),
+        analyzer=analyzer,
+        inputs=mock_off,
+    )
+    assert eng_off.step(fr_green, an_green, rect, now=10.0) is None
+    assert eng_off.step(fr_green, an_green, rect, now=15.0) is None
+    assert len(mock_off.actions) == 0
+    print("PASS: Green [F] Enter Bunker vs Red [F] Exit Bunker detection & auto-enter state machine verified!")
+
+
 if __name__ == "__main__":
     analyzer = ScreenAnalyzer()
     test_fps_cap_and_rejoin_watchdog(analyzer)
+    test_bunker_auto_enter(analyzer)
     if SCRATCH is not None and SCRATCH.exists():
         test_video_frames(analyzer)
         test_multiresolution(analyzer)

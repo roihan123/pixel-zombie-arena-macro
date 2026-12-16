@@ -25,7 +25,7 @@ Vision-based AFK farming macro for **Pixel Zombie Arena** on Roblox ([play game]
 3. **Choose a Mode**: clicks **SURVIVE** (ignores Raid).
 4. **Squad Setup**: selects **Hard** (red) or **Normal** (yellow) based on your Difficulty toggle, enables **Wait for a full squad** until green, and waits for matchmaking.
 5. **Loading / Teleporting**: waits passively.
-6. **In Game**: stays still while in-game Auto Fire shoots zombies, clicks **Skip** beside the wave bar until yellow, and taps your enabled action keys (`V` weapons, `C` HP +20, `Q` Bunker, `E` Turret, `R` Drone, `T` Ultimate). While dead/spectating, stops skill taps and sends a slow anti-AFK heartbeat so Roblox does not idle-kick you.
+6. **In Game**: stays still while in-game Auto Fire shoots zombies, clicks **Skip** beside the wave bar until yellow, automatically enters nearby bunkers when the green **`[F] Enter Bunker`** prompt appears (and stops once it turns red **`[F] Exit Bunker`**), and taps your enabled action keys (`V` weapons, `C` HP +20, `Q` Bunker, `E` Turret, `R` Drone, `T` Ultimate). While dead/spectating, stops skill taps and sends a slow anti-AFK heartbeat so Roblox does not idle-kick you.
 7. **Last Stand**: clicks **Give up** (color-checked so it never clicks green **Revive**). Re-arms automatically if a teammate revives the squad.
 8. **Results**: clicks **Lobby** (never **Play Again**), returns to camp, and repeats.
 
