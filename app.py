@@ -969,9 +969,11 @@ class PixelZombieMacroApp:
     def _on_launch_clicked(self) -> None:
         self._save_settings()
         self.btn_launch.set_style(text="Opening...", enabled=False)
+        # If Roblox is already open, close it first so updated FPS cap settings take effect cleanly
+        had_roblox = self.engine.snapshot().roblox_found
 
         def _worker() -> None:
-            self.engine.launch_game_now(close_existing=False)
+            self.engine.launch_game_now(close_existing=had_roblox)
             self.root.after(0, lambda: self.btn_launch.set_style(text="Launch", enabled=True))
 
         threading.Thread(target=_worker, daemon=True).start()
@@ -1033,6 +1035,7 @@ class PixelZombieMacroApp:
 
         state_colors = {
             GameState.LOBBY: PAL["status_green"],
+            GameState.POPUP: PAL["status_gold"],
             GameState.CHOOSE_MODE: PAL["text"],
             GameState.SQUAD_SETUP: PAL["status_gold"],
             GameState.LOADING: PAL["muted"],

@@ -41,6 +41,7 @@ class GameState(str, Enum):
     UNKNOWN = "UNKNOWN"
     LOADING = "LOADING"
     LOBBY = "LOBBY"
+    POPUP = "POPUP"
     CHOOSE_MODE = "CHOOSE_MODE"
     SQUAD_SETUP = "SQUAD_SETUP"
     IN_GAME = "IN_GAME"
@@ -94,6 +95,11 @@ class FrameAnalysis:
     # End-of-match targets (never includes Revive or Play Again)
     give_up_xy: Optional[Tuple[int, int]] = None
     lobby_xy: Optional[Tuple[int, int]] = None
+
+    # Launch / lobby popup targets (Let's go!, Claim Day, red [X] close)
+    popup_action_xy: Optional[Tuple[int, int]] = None
+    popup_close_xy: Optional[Tuple[int, int]] = None
+    popup_kind: str = ""  # "lets_go", "claim", "close_x"
 
     debug_scores: Dict[str, float] = field(default_factory=dict)
 
@@ -176,6 +182,9 @@ class ScreenAnalyzer:
         "last_stand_giveup",
         "match_end_lobby",
         "match_end_playagain",
+        "popup_close_x",
+        "popup_lets_go",
+        "popup_claim",
     )
 
     def __init__(self, templates_dir: Optional[Path] = None) -> None:
@@ -225,9 +234,12 @@ class ScreenAnalyzer:
         # Fullscreen 1080 vs maximized 1056 can keep pixel-offset UI near 1.0
         if 0.92 <= primary <= 1.08 and abs(primary - 1.0) >= 0.015:
             scales.append(1.0)
-        elif primary < 0.92 or primary > 1.08:
-            scales.append(primary * 0.96)
-            scales.append(primary * 1.04)
+        elif primary < 0.92:
+            # At compact 600p/540p viewports, Roblox UIScale constraints can render
+            # modal controls 8-20% larger than strict linear h/1056 scaling.
+            scales.extend([primary * 0.95, primary * 1.08, primary * 1.18])
+        elif primary > 1.08:
+            scales.extend([primary * 0.96, primary * 1.04])
         return scales
 
     def _match(
@@ -558,6 +570,55 @@ class ScreenAnalyzer:
             life_str = "Dead/Spectating" if out.is_dead else "Alive"
             out.detail = f"In Game ({life_str}, {skip_str})"
             return out
+
+        # ------------------------------------------------------------------
+        # 8. LAUNCH / LOBBY POPUPS (Quests, Day X Is Open!, Events / Daily Rewards)
+        #    Checked AFTER Choose Mode, Squad, Lobby, and In Game so it never
+        #    closes Choose a Mode or misfires during active waves.
+        # ------------------------------------------------------------------
+        # 8a. 'Let's go!' green modal button (e.g. DAY 6 IS OPEN!)
+        lg_pre, _, _ = _roi_slice(work, (0.30, 0.72, 0.70, 0.96))
+        if _green_ratio(lg_pre) >= 0.10:
+            hit_lg = self._match(work, "popup_lets_go", (0.28, 0.68, 0.72, 0.97), 0.70, scales)
+            if hit_lg is not None:
+                out.debug_scores["popup_lets_go"] = hit_lg.score
+                if _green_ratio(_crop_box(frame, *hit_lg.box)) >= 0.30:
+                    out.state = GameState.POPUP
+                    out.confidence = hit_lg.score
+                    out.popup_kind = "lets_go"
+                    out.popup_action_xy = hit_lg.center
+                    out.popup_close_xy = hit_lg.center
+                    out.detail = "Launch popup (Let's go!)"
+                    return out
+
+        # 8b. Red [X] close button on Quests / Events / Shop / Update popups
+        #     (plus optional 'Claim Day' green button on Daily Rewards)
+        x_pre, _, _ = _roi_slice(work, (0.68, 0.08, 0.98, 0.32))
+        if _red_ratio(x_pre) >= 0.008:
+            hit_x = self._match(work, "popup_close_x", (0.65, 0.07, 0.99, 0.34), 0.70, scales)
+            if hit_x is not None:
+                out.debug_scores["popup_close_x"] = hit_x.score
+                x_patch = _crop_box(frame, *hit_x.box)
+                red_ok = _red_ratio(x_patch) >= 0.30
+                # Confirm crisp white 'X' pixels inside the red square
+                white_r = _hsv_ratio(x_patch, 0, 179, 0, 200, s_hi=65, v_hi=255)
+                if red_ok and white_r >= 0.06:
+                    out.state = GameState.POPUP
+                    out.confidence = hit_x.score
+                    out.popup_close_xy = hit_x.center
+                    out.popup_kind = "close_x"
+                    out.detail = "Lobby popup ([X] close)"
+
+                    # Bonus: detect 'Claim Day' button on Daily Rewards popup
+                    cl_pre, _, _ = _roi_slice(work, (0.30, 0.66, 0.70, 0.92))
+                    if _green_ratio(cl_pre) >= 0.08:
+                        hit_cl = self._match(work, "popup_claim", (0.28, 0.64, 0.72, 0.92), 0.68, scales)
+                        if hit_cl is not None and _green_ratio(_crop_box(frame, *hit_cl.box)) >= 0.30:
+                            out.debug_scores["popup_claim"] = hit_cl.score
+                            out.popup_kind = "claim"
+                            out.popup_action_xy = hit_cl.center
+                            out.detail = "Daily Rewards popup (Claim / Close)"
+                    return out
 
         out.detail = "Waiting / Transition"
         return out

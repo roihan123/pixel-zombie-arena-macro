@@ -20,13 +20,14 @@ Vision-based AFK farming macro for **Pixel Zombie Arena** on Roblox ([play game]
 
 ## Automated Loop
 
-1. **Lobby**: clicks the green **Play** button.
-2. **Choose a Mode**: clicks **SURVIVE** (ignores Raid).
-3. **Squad Setup**: selects **Hard** (red) or **Normal** (yellow) based on your Difficulty toggle, enables **Wait for a full squad** until green, and waits for matchmaking.
-4. **Loading / Teleporting**: waits passively.
-5. **In Game**: stays still while in-game Auto Fire shoots zombies, clicks **Skip** beside the wave bar until yellow, and taps your enabled action keys (`V` weapons, `Q` Bunker, `E` Turret, `R` Drone, `Z` Extra, `T` Ultimate). While dead/spectating, stops skill taps and sends a slow anti-AFK heartbeat so Roblox does not idle-kick you.
-6. **Last Stand**: clicks **Give up** (color-checked so it never clicks green **Revive**). Re-arms automatically if a teammate revives the squad.
-7. **Results**: clicks **Lobby** (never **Play Again**), returns to camp, and repeats.
+1. **Launch popups**: automatically dismisses `Day X Is Open!` (`Let's go!`), claims `Daily Rewards`, and closes `Quests` / `Events` popups (`[X]`).
+2. **Lobby**: clicks the green **Play** button.
+3. **Choose a Mode**: clicks **SURVIVE** (ignores Raid).
+4. **Squad Setup**: selects **Hard** (red) or **Normal** (yellow) based on your Difficulty toggle, enables **Wait for a full squad** until green, and waits for matchmaking.
+5. **Loading / Teleporting**: waits passively.
+6. **In Game**: stays still while in-game Auto Fire shoots zombies, clicks **Skip** beside the wave bar until yellow, and taps your enabled action keys (`V` weapons, `Q` Bunker, `E` Turret, `R` Drone, `Z` Extra, `T` Ultimate). While dead/spectating, stops skill taps and sends a slow anti-AFK heartbeat so Roblox does not idle-kick you.
+7. **Last Stand**: clicks **Give up** (color-checked so it never clicks green **Revive**). Re-arms automatically if a teammate revives the squad.
+8. **Results**: clicks **Lobby** (never **Play Again**), returns to camp, and repeats.
 
 ## Features
 

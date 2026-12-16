@@ -190,36 +190,57 @@ def test_multiresolution(analyzer: ScreenAnalyzer) -> None:
 
 
 def test_fps_cap_and_rejoin_watchdog(analyzer: ScreenAnalyzer) -> None:
-    print("\n=== 4. Testing FPS cap backup/restore & disconnect auto-rejoin watchdog ===")
+    print("\n=== 4. Testing read-only XML + version FPS cap backup/restore & rejoin watchdog ===")
+    import stat
+
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         xml_file = tmp / "GlobalBasicSettings_13.xml"
         xml_file.write_text('<roblox><int name="FramerateCap">999999</int></roblox>', encoding="utf-8")
-        ff_file = tmp / "ClientAppSettings.json"
-        ff_file.write_text(json.dumps({"DFIntTaskSchedulerTargetFps": "9999", "Other": "1"}), encoding="utf-8")
+        # Simulate user's read-only GlobalBasicSettings_13.xml!
+        os.chmod(xml_file, stat.S_IREAD)
+
+        ff_mod = tmp / "ModClientAppSettings.json"
+        ff_mod.write_text(json.dumps({"DFIntTaskSchedulerTargetFps": "9999", "Other": "1"}), encoding="utf-8")
+        ff_ver = tmp / "version-test" / "ClientSettings" / "ClientAppSettings.json"
         backup_file = tmp / "fps_backup.json"
 
         with (
             patch.object(roblox_launcher, "_roblox_basic_settings_path", return_value=xml_file),
-            patch.object(roblox_launcher, "_bootstrapper_fflag_paths", return_value=[("Fishstrap", ff_file)]),
+            patch.object(
+                roblox_launcher,
+                "_bootstrapper_fflag_paths",
+                return_value=[("Fishstrap", ff_mod), ("Fishstrap:version-test", ff_ver)],
+            ),
         ):
             mgr = FpsCapManager(backup_path=backup_file)
             mgr.set_auto_restore(False)
 
             applied = mgr.apply(20)
-            assert len(applied) == 2
+            assert len(applied) == 3, applied
             assert '<int name="FramerateCap">20</int>' in xml_file.read_text(encoding="utf-8")
-            assert json.loads(ff_file.read_text(encoding="utf-8"))["DFIntTaskSchedulerTargetFps"] == "20"
+            # Remains read-only while capped so Roblox cannot reset it
+            assert not bool(xml_file.stat().st_mode & stat.S_IWRITE)
+            assert json.loads(ff_mod.read_text(encoding="utf-8"))["DFIntTaskSchedulerTargetFps"] == "20"
+            assert json.loads(ff_ver.read_text(encoding="utf-8"))["DFIntTaskSchedulerTargetFps"] == 20
 
             # Re-applying a second FPS value must NOT overwrite original 9999/999999 backup
             mgr.apply(15)
             assert '<int name="FramerateCap">15</int>' in xml_file.read_text(encoding="utf-8")
+            assert json.loads(ff_ver.read_text(encoding="utf-8"))["DFIntTaskSchedulerTargetFps"] == 15
 
             restored = mgr.restore()
-            assert len(restored) == 2
+            assert len(restored) == 3, restored
             assert '<int name="FramerateCap">999999</int>' in xml_file.read_text(encoding="utf-8")
-            assert json.loads(ff_file.read_text(encoding="utf-8"))["DFIntTaskSchedulerTargetFps"] == "9999"
+            # Original read-only flag must be preserved on restore!
+            assert not bool(xml_file.stat().st_mode & stat.S_IWRITE)
+            assert json.loads(ff_mod.read_text(encoding="utf-8"))["DFIntTaskSchedulerTargetFps"] == "9999"
+            # Temporary Version ClientAppSettings.json created by macro must be cleaned up
+            assert not ff_ver.exists()
             assert not backup_file.exists()
+
+            # Unlock for Windows tempdir cleanup
+            os.chmod(xml_file, stat.S_IREAD | stat.S_IWRITE)
 
     # Watchdog stall test: UNKNOWN for >= rejoin_stall_sec triggers TRIGGER_REJOIN
     mock = MockInputs()
@@ -230,7 +251,7 @@ def test_fps_cap_and_rejoin_watchdog(analyzer: ScreenAnalyzer) -> None:
     assert engine.step(blank, FrameAnalysis(state=GameState.UNKNOWN), rect, now=100.0) is None
     assert engine.step(blank, FrameAnalysis(state=GameState.UNKNOWN), rect, now=120.0) is None
     assert engine.step(blank, FrameAnalysis(state=GameState.UNKNOWN), rect, now=136.0) == "TRIGGER_REJOIN"
-    print("PASS: FPS cap backup/restore and auto-rejoin stall watchdog verified!")
+    print("PASS: Read-only XML + version FPS cap backup/restore and auto-rejoin watchdog verified!")
 
 
 def test_action_keys_and_normal_mode(analyzer: ScreenAnalyzer) -> None:

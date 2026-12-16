@@ -223,6 +223,7 @@ class PixelZombieMacroEngine:
         self._give_up_clicked_at = 0.0
         self._give_up_retries = 0
         self._give_up_patch_sig: Optional[float] = None
+        self._popup_claim_attempts = 0
         self._unknown_since: Optional[float] = None
         self._logged_unknown_stall = False
 
@@ -585,12 +586,41 @@ class PixelZombieMacroEngine:
                 self._match_counted_this_end = False
                 self._gave_up_this_wipe = False
                 self._give_up_retries = 0
+                self._popup_claim_attempts = 0
                 if analysis.play_xy and since_click >= 1.5 and self._state_streak >= 1:
                     self._status_line = "Lobby: clicking Play"
                     self._log("Lobby detected -> clicking Play.")
                     self._click_frame_xy(analysis.play_xy, client_rect, now)
                     return "CLICK_PLAY"
                 self._status_line = "Lobby: waiting for Mode menu..."
+                return None
+
+            # --------------------------------------------------------------
+            # 1b. LAUNCH / LOBBY POPUPS (Quests, Day X Is Open!, Daily Rewards)
+            # --------------------------------------------------------------
+            if state == GameState.POPUP:
+                if since_click >= 1.2:
+                    if analysis.popup_kind == "lets_go" and analysis.popup_action_xy:
+                        self._status_line = "Popup: clicking Let's go!"
+                        self._log("Launch popup -> clicking 'Let's go!'.")
+                        self._click_frame_xy(analysis.popup_action_xy, client_rect, now)
+                        return "CLICK_POPUP_LETS_GO"
+                    if (
+                        analysis.popup_kind == "claim"
+                        and analysis.popup_action_xy
+                        and self._popup_claim_attempts < 2
+                    ):
+                        self._popup_claim_attempts += 1
+                        self._status_line = "Daily Rewards: claiming reward"
+                        self._log("Daily Rewards popup -> clicking 'Claim Day'.")
+                        self._click_frame_xy(analysis.popup_action_xy, client_rect, now)
+                        return "CLICK_POPUP_CLAIM"
+                    if analysis.popup_close_xy:
+                        self._status_line = "Popup: closing [X]"
+                        self._log("Lobby popup -> clicking [X] close.")
+                        self._click_frame_xy(analysis.popup_close_xy, client_rect, now)
+                        return "CLICK_POPUP_CLOSE"
+                self._status_line = "Dismissing launch popup..."
                 return None
 
             # --------------------------------------------------------------
