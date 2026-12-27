@@ -362,11 +362,13 @@ class PixelZombieMacroApp:
         self.root.title("Pixel Zombie Arena Macro")
         self.root.configure(bg=PAL["bg"])
         self.root.resizable(False, False)
-        self.root.geometry("456x656")
+        self.root.geometry("456x680")
 
         self.root.update_idletasks()
         set_window_dark_titlebar(self.root.winfo_id(), dark=True)
 
+        self._closing = False
+        self._launching = False
         self._icon_photo: Optional[ImageTk.PhotoImage] = None
         self._load_icons()
 
@@ -378,6 +380,7 @@ class PixelZombieMacroApp:
         # Bound Tk variables
         self.var_wait_full = tk.BooleanVar(value=self.config.wait_full_squad)
         self.var_skip = tk.BooleanVar(value=self.config.auto_skip)
+        self.var_bunker = tk.BooleanVar(value=self.config.auto_enter_bunker)
         self.var_give_up = tk.BooleanVar(value=self.config.auto_give_up)
         self.var_lobby = tk.BooleanVar(value=self.config.auto_return_lobby)
         self.var_focus = tk.BooleanVar(value=self.config.require_roblox_focus)
@@ -415,14 +418,22 @@ class PixelZombieMacroApp:
 
         self.hotkeys = HotkeyWatcher(
             {
-                VK_F8: lambda: self.root.after(0, self._on_toggle),
-                VK_F9: lambda: self.root.after(0, self._on_stop),
+                VK_F8: lambda: self._safe_after(self._on_toggle),
+                VK_F9: lambda: self._safe_after(self._on_stop),
             }
         )
         self.hotkeys.start()
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._schedule_refresh()
+
+    def _safe_after(self, fn: Callable[[], None]) -> None:
+        if self._closing:
+            return
+        try:
+            self.root.after(0, fn)
+        except (tk.TclError, RuntimeError):
+            pass
 
     def _load_icons(self) -> None:
         assets = resource_dir() / "assets"
@@ -669,10 +680,11 @@ class PixelZombieMacroApp:
         items = [
             (0, 0, "Full squad wait", self.var_wait_full),
             (0, 1, "Auto-skip wave", self.var_skip),
-            (1, 0, "Auto give up", self.var_give_up),
-            (1, 1, "Return to lobby", self.var_lobby),
-            (2, 0, "Roblox focus only", self.var_focus),
-            (2, 1, "Always on top", self.var_topmost),
+            (1, 0, "Auto-enter bunker", self.var_bunker),
+            (1, 1, "Auto give up", self.var_give_up),
+            (2, 0, "Return to lobby", self.var_lobby),
+            (2, 1, "Roblox focus only", self.var_focus),
+            (3, 0, "Always on top", self.var_topmost),
         ]
         for r, c, lbl, var in items:
             cb = PixelCheck(grid, lbl, var, self._save_settings)
@@ -935,6 +947,7 @@ class PixelZombieMacroApp:
             "hard_mode": self.seg_diff.value == "hard",
             "wait_full_squad": bool(self.var_wait_full.get()),
             "auto_skip": bool(self.var_skip.get()),
+            "auto_enter_bunker": bool(self.var_bunker.get()),
             "auto_give_up": bool(self.var_give_up.get()),
             "auto_return_lobby": bool(self.var_lobby.get()),
             "require_roblox_focus": bool(self.var_focus.get()),
@@ -968,13 +981,20 @@ class PixelZombieMacroApp:
 
     def _on_launch_clicked(self) -> None:
         self._save_settings()
+        self._launching = True
         self.btn_launch.set_style(text="Opening...", enabled=False)
         # If Roblox is already open, close it first so updated FPS cap settings take effect cleanly
         had_roblox = self.engine.snapshot().roblox_found
 
+        def _done() -> None:
+            self._launching = False
+            if not self._closing:
+                lbl = "Relaunch" if self.engine.snapshot().roblox_found else "Launch"
+                self.btn_launch.set_style(text=lbl, enabled=True)
+
         def _worker() -> None:
             self.engine.launch_game_now(close_existing=had_roblox)
-            self.root.after(0, lambda: self.btn_launch.set_style(text="Launch", enabled=True))
+            self._safe_after(_done)
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -988,6 +1008,7 @@ class PixelZombieMacroApp:
         self._refresh_once()
 
     def _on_close(self) -> None:
+        self._closing = True
         self._save_settings()
         self.hotkeys.stop()
         self.engine.shutdown()
@@ -998,10 +1019,14 @@ class PixelZombieMacroApp:
     # ------------------------------------------------------------------
 
     def _schedule_refresh(self) -> None:
+        if self._closing:
+            return
         self._refresh_once()
         self.root.after(200, self._schedule_refresh)
 
     def _refresh_once(self) -> None:
+        if self._closing:
+            return
         snap = self.engine.snapshot()
         an = snap.analysis
 
@@ -1024,7 +1049,10 @@ class PixelZombieMacroApp:
                 fg=PAL["green_fg"],
             )
 
-        if not snap.roblox_found:
+        if not self._launching:
+            self.btn_launch.set_style(text="Relaunch" if snap.roblox_found else "Launch")
+
+        if not snap.roblox_found or snap.client_rect is None:
             self.lbl_roblox_hdr.configure(text="Roblox: Not open", fg=PAL["status_red"])
         elif snap.roblox_focused:
             w, h = snap.client_rect[2], snap.client_rect[3]

@@ -1,65 +1,112 @@
-# Pixel Zombie Arena Macro
-
-![Total Downloads](https://img.shields.io/github/downloads/roihan123/pixel-zombie-arena-macro/total?style=flat-square&color=29c74c&label=downloads)
-![Latest Release](https://img.shields.io/github/v/release/roihan123/pixel-zombie-arena-macro?style=flat-square&color=c8282a)
-![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-262c3b?style=flat-square)
-
-Vision-based AFK farming macro for **Pixel Zombie Arena** on Roblox ([play game](https://www.roblox.com/games/133429828096108/Pixel-Zombie-Arena)).
-
-<p align="center">
-  <img src="docs/preview.png" alt="Pixel Zombie Arena Macro UI" width="440" />
+<p align="left">
+  <img src="assets/icon.png" alt="Pixel Zombie Arena Macro icon" width="56" align="left" style="margin-right: 14px;" />
 </p>
 
-## Download
+# Pixel Zombie Arena Macro
+**by [roihan123](https://github.com/roihan123)**
 
-1. Grab `PixelZombieArenaMacro.exe` from the [Latest Release](https://github.com/roihan123/pixel-zombie-arena-macro/releases/latest).
-2. Double-click `PixelZombieArenaMacro.exe` (no Python installation needed; settings save to `config.json` beside the `.exe`).
-3. Click **Launch** to open Pixel Zombie Arena with your chosen window size and FPS cap, or focus an already-open Roblox window and press **`F8`**.
+<br clear="left"/>
 
-> Windows SmartScreen may warn on unsigned community `.exe` files: click **More info** then **Run anyway**, or run directly from the Python source files below.
+[![Total Downloads](https://img.shields.io/github/downloads/roihan123/pixel-zombie-arena-macro/total?style=flat-square&color=29c74c&label=downloads)](https://github.com/roihan123/pixel-zombie-arena-macro/releases)
+[![Latest Release](https://img.shields.io/github/v/release/roihan123/pixel-zombie-arena-macro?style=flat-square&color=c8282a)](https://github.com/roihan123/pixel-zombie-arena-macro/releases/latest)
+![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-262c3b?style=flat-square)
 
-## Automated Loop
+Automatic AFK farming macro for **Pixel Zombie Arena** on Roblox ([play game](https://www.roblox.com/games/133429828096108/Pixel-Zombie-Arena)) — **Windows 10/11 PC only**.
 
-1. **Launch popups**: automatically dismisses `Day X Is Open!` (`Let's go!`), claims `Daily Rewards`, and closes `Quests` / `Events` popups (`[X]`).
-2. **Lobby**: clicks the green **Play** button.
-3. **Choose a Mode**: clicks **SURVIVE** (ignores Raid).
-4. **Squad Setup**: selects **Hard** (red) or **Normal** (yellow) based on your Difficulty toggle, enables **Wait for a full squad** until green, and waits for matchmaking.
-5. **Loading / Teleporting**: waits passively.
-6. **In Game**: stays still while in-game Auto Fire shoots zombies, clicks **Skip** beside the wave bar until yellow, automatically enters nearby bunkers when the green **`[F] Enter Bunker`** prompt appears (and stops once it turns red **`[F] Exit Bunker`**), and taps your enabled action keys (`V` weapons, `C` HP +20, `Q` Bunker, `E` Turret, `R` Drone, `T` Ultimate). While dead/spectating, stops skill taps and sends a slow anti-AFK heartbeat so Roblox does not idle-kick you.
-7. **Last Stand**: clicks **Give up** (color-checked so it never clicks green **Revive**). Re-arms automatically if a teammate revives the squad.
-8. **Results**: clicks **Lobby** (never **Play Again**), returns to camp, and repeats.
+> **Safe & Screen-Only:** This macro only looks at your screen and sends normal mouse clicks and keyboard presses. It **never** injects into Roblox, never reads game memory, and never asks for your Roblox account. Every line of Python code is public right here in this repo.
 
-## Features
+<p align="center">
+  <img src="docs/preview.png" alt="Pixel Zombie Arena Macro UI" width="420" />
+</p>
 
-- **No manual calibration**: locates the Roblox client area automatically and scales templates to match fullscreen, maximized, or compact 16:9 windows.
-- **Auto-launch & auto-rejoin**: opens Pixel Zombie Arena via `roblox://placeId=133429828096108` and relaunches automatically if Roblox crashes or disconnects.
-- **Lighter AFK mode (Window + FPS cap)**: resizes Roblox to `1066x600`, `960x540`, or `1280x720` (16:9) and optionally limits FPS (`15`, `20`, `30`, or `60`) via Roblox `GlobalBasicSettings_13.xml` plus Fishstrap/Bloxstrap `ClientAppSettings.json` with automatic backup and restore on exit. No memory injection or DLL hooks.
-- **Action key scheduler**: independent toggles and intervals for `V`, `C`, `Q`, `E`, `R`, and `T`, with a configurable start-of-match delay for `Q`/`E`/`R` so `V` upgrades weapons first.
+---
+
+## Quick Start (No Coding Needed)
+
+1. Download **`PixelZombieArenaMacro.exe`** from the [**Latest Release**](https://github.com/roihan123/pixel-zombie-arena-macro/releases/latest).
+2. Put it inside its **own folder** (for example `Desktop\PZA Macro`) and double-click to open it. *(Settings save to `config.json` in the same folder.)*
+3. Make sure **Auto Fire** is turned **ON** inside Pixel Zombie Arena.
+4. Click **Launch** to open the game automatically — or open Roblox yourself, click inside the Roblox window, and press **`F8`** to start!
+
+> **Windows SmartScreen warning?** Because this is a free, unsigned community `.exe`, Windows may show *"Windows protected your PC"*. Click **More info → Run anyway**, or run directly from the Python source files below.
+
+---
 
 ## Hotkeys
 
 | Key | Action |
-|---|---|
-| `F8` | Start / Pause macro (works while Roblox is focused) |
-| `F9` | Emergency stop |
-| `Ctrl+1 / 2 / 3` | Switch between Run, Keys, and Window tabs |
+| :---: | :--- |
+| **`F8`** | Start / Pause macro *(works while Roblox is focused)* |
+| **`F9`** | Emergency Stop |
+| **`Ctrl + 1 / 2 / 3`** | Switch between **Run**, **Keys**, and **Window** tabs |
 
-## Run From Source
+---
 
-Requires Python 3.10+ on Windows 10/11:
+## What It Does Automatically
+
+- **Dismisses startup popups:** Closes `Day X Is Open!`, claims `Daily Rewards`, and closes `Quests` / `Events` popups.
+- **Joins matches for you:** Clicks **Play → SURVIVE**, selects **Hard** or **Normal**, enables **Wait for a full squad**, and waits for matchmaking.
+- **Plays the match AFK:**
+  - Clicks **Skip** next to the wave bar until it turns yellow.
+  - Enters nearby bunkers automatically when green **`[F] Enter Bunker`** appears *(and never clicks red `[F] Exit Bunker`)*.
+  - Presses your chosen action keys on timers (`V` weapons, `C` HP +20, `Q` Bunker, `E` Turret, `R` Drone, `T` Ultimate), with an optional match-start delay for `Q/E/R` so `V` upgrades weapons first.
+  - Sends a slow anti-AFK heartbeat while dead/spectating so Roblox doesn't kick you.
+- **Starts the next run:** Clicks **Give up** on Last Stand *(color-checked so it never clicks green Revive)*, clicks **Lobby** on Results *(never Play Again)*, and repeats.
+- **Lighter AFK mode:** Works automatically on fullscreen, maximized, or compact 16:9 windows (`1066x600`, `960x540`, `1280x720`) with an optional **15 / 20 / 30 / 60 FPS cap** that backs up and restores your original FPS when you close the app.
+- **Auto-rejoin:** Relaunches the game automatically if Roblox crashes or closes.
+
+---
+
+## Troubleshooting / FAQ
+
+- **Macro says "Paused (click Roblox window to focus)" / isn't clicking:**  
+  Click inside the Roblox window so it is the active window. Keep **Roblox focus only** checked so macro keys aren't typed into Discord or your browser.
+- **My PC crashed or I force-closed the macro, and Roblox is stuck at 20 FPS (or settings won't save):**  
+  Re-open the macro, go to the **Window** tab, and click **Restore FPS**.
+- **My character stands still and doesn't shoot:**  
+  Turn **Auto Fire ON** inside Pixel Zombie Arena — the macro stays still so in-game Auto Fire handles aiming and shooting.
+- **Does this work on Mac, iOS, or Android?**  
+  No, Windows 10/11 PC only. Works with stock Roblox, Fishstrap, and Bloxstrap.
+
+---
+
+<details>
+<summary><b>Technical Details & Run From Source (for Developers)</b></summary>
+
+### How It Works Under the Hood
+- **No manual calibration:** Locates the Roblox client viewport via Win32 APIs and runs multi-scale OpenCV template matching with HSV color verification.
+- **DirectInput scan codes:** Uses hardware scan codes via `SendInput` (no administrator privileges required).
+- **Safe FPS cap:** Updates Roblox `GlobalBasicSettings_13.xml` plus Fishstrap/Bloxstrap `ClientAppSettings.json` with automatic backup (`fps_backup.json`) and restore on exit.
+
+### Run From Source (Windows 10/11, Python 3.10+)
 
 ```bash
+git clone https://github.com/roihan123/pixel-zombie-arena-macro.git
+cd pixel-zombie-arena-macro
 pip install -r requirements.txt
 python app.py
 ```
 
-Or build your own standalone `.exe`:
+Or double-click `run_macro.bat`.
+
+### Build Standalone `.exe`
 
 ```bash
 pip install pyinstaller
 python -m PyInstaller --clean --noconfirm PixelZombieArenaMacro.spec
 ```
 
+### Run Offline Tests
+
+```bash
+python test_offline.py
+```
+
+</details>
+
+---
+
 ## License
 
+Made by **[roihan123](https://github.com/roihan123)** — star the repo if it helped your grind!  
 Free to use, edit, and fork for personal use — **no selling or commercial use** (see [`LICENSE`](LICENSE)).

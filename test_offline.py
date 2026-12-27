@@ -66,7 +66,7 @@ class MockInputs:
 
 def _load_client(rel_path: str, strip_titlebar: bool = True) -> np.ndarray:
     assert SCRATCH is not None, "Pass frames directory as CLI argument or set PZA_TEST_FRAMES"
-    im = cv2.imread(str(SCRATCH / rel_path), cv2.IMREAD_COLOR)
+    im = cv2.imread(str(SCRATCH / Path(rel_path.replace("\\", "/"))), cv2.IMREAD_COLOR)
     assert im is not None, f"Failed to load {rel_path}"
     return im[24:, :] if strip_titlebar else im
 
@@ -588,11 +588,107 @@ def test_compact_clamped_squad_wait(analyzer: ScreenAnalyzer) -> None:
     print("PASS: Compact 600p/540p Roblox-clamped Squad Setup ('Wait for a full squad' OFF & GREEN) verified!")
 
 
+def test_safety_and_config_fixes(analyzer: ScreenAnalyzer) -> None:
+    print("\n=== 8. Testing config resilience, dead AFK without [V], pause timer, and empty FPS target ===")
+    import time as _time
+    import win_io
+
+    # 8a. Malformed config.json types & unknown legacy keys safely fall back to defaults
+    with tempfile.TemporaryDirectory() as td:
+        cfg_path = Path(td) / "config.json"
+        cfg_path.write_text(
+            json.dumps(
+                {
+                    "hard_mode": "not_a_bool",
+                    "fps_cap": "invalid",
+                    "poll_hz": None,
+                    "auto_enter_bunker": False,
+                    "theme": "dark",
+                    "accent": "#22c55e",
+                }
+            ),
+            encoding="utf-8",
+        )
+        loaded = MacroConfig.load(cfg_path)
+        assert loaded.hard_mode is True
+        assert loaded.fps_cap == 20
+        assert loaded.poll_hz == 4.0
+        assert loaded.auto_enter_bunker is False
+
+        loaded.save(cfg_path)
+        reloaded = MacroConfig.load(cfg_path)
+        assert reloaded.auto_enter_bunker is False
+        assert not (cfg_path.with_suffix(".json.tmp")).exists()
+
+    # 8b. Dead anti-AFK heartbeat still fires even when [V] Weapons buying is turned OFF
+    mock = MockInputs()
+    cfg = MacroConfig(auto_skip=False, auto_buy_weapons=False, dead_anti_afk_interval_sec=10.0)
+    eng = PixelZombieMacroEngine(config=cfg, analyzer=analyzer, inputs=mock)
+    blank = np.zeros((600, 1066, 3), dtype=np.uint8)
+    rect = (0, 0, 1066, 600)
+    an_dead = FrameAnalysis(state=GameState.IN_GAME, is_dead=True)
+    assert eng.step(blank, an_dead, rect, now=100.0) is None
+    assert eng.step(blank, an_dead, rect, now=105.0) is None
+    assert eng.step(blank, an_dead, rect, now=111.0) == "TAP_V_AFK"
+    assert mock.actions[-1].kind == "key" and mock.actions[-1].key == "v"
+
+    # 8c. Session timer preserves elapsed seconds across Pause/Resume and resets on Stop
+    eng2 = PixelZombieMacroEngine(config=MacroConfig(), analyzer=analyzer, inputs=MockInputs())
+    eng2.start_macro()
+    _time.sleep(0.06)
+    eng2.pause_macro()
+    paused_sec = eng2.snapshot().session_elapsed_sec
+    assert paused_sec >= 0.04, f"Expected preserved session timer on pause, got {paused_sec}"
+    _time.sleep(0.06)
+    assert abs(eng2.snapshot().session_elapsed_sec - paused_sec) < 1e-6
+    eng2.stop_macro()
+    assert eng2.snapshot().session_elapsed_sec == 0.0
+
+    # 8d. FpsCapManager.apply() does not report applied_fps when no target files exist
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        with (
+            patch.object(roblox_launcher, "_roblox_basic_settings_path", return_value=tmp / "missing.xml"),
+            patch.object(roblox_launcher, "_bootstrapper_fflag_paths", return_value=[]),
+        ):
+            mgr = FpsCapManager(backup_path=tmp / "fps_backup.json")
+            mgr.set_auto_restore(False)
+            assert mgr.apply(20) == []
+            assert mgr.applied_fps is None
+
+    # 8e. _is_roblox_window rejects File Explorer titled "Roblox" while accepting RobloxPlayerBeta.exe
+    if win_io._IS_WINDOWS:
+        class _FakeUser32:
+            @staticmethod
+            def IsWindowVisible(_h): return 1
+            @staticmethod
+            def IsIconic(_h): return 0
+            @staticmethod
+            def GetWindowThreadProcessId(_h, pid_ref):
+                pid_ref._obj.value = 999999
+                return 1
+
+        with (
+            patch.object(win_io, "user32", _FakeUser32()),
+            patch.object(win_io, "_get_window_title", return_value="Roblox"),
+            patch.object(win_io, "_get_client_rect_screen", return_value=(0, 0, 1066, 600)),
+        ):
+            with patch.object(win_io, "_get_process_basename", return_value="explorer.exe"):
+                assert win_io._is_roblox_window(12345) is None
+            with patch.object(win_io, "_get_process_basename", return_value="robloxplayerbeta.exe"):
+                assert win_io._is_roblox_window(12345) is not None
+            with patch.object(win_io, "_get_process_basename", return_value=""):
+                assert win_io._is_roblox_window(12345) is not None
+
+    print("PASS: Config resilience, dead AFK, pause timer, empty FPS guard, and window filter verified!")
+
+
 if __name__ == "__main__":
     analyzer = ScreenAnalyzer()
     test_fps_cap_and_rejoin_watchdog(analyzer)
     test_bunker_auto_enter(analyzer)
     test_compact_clamped_squad_wait(analyzer)
+    test_safety_and_config_fixes(analyzer)
     if SCRATCH is not None and SCRATCH.exists():
         test_video_frames(analyzer)
         test_multiresolution(analyzer)

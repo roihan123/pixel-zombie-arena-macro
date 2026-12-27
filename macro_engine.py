@@ -1,16 +1,17 @@
 """AFK State-Machine Macro Engine for Pixel Zombie Arena (Roblox).
 
 Implements the complete automated loop:
-  1. LOBBY       -> Click 'Play'
-  2. CHOOSE_MODE -> Click 'SURVIVE'
-  3. SQUAD_SETUP -> Click 'Hard' until red, click 'Wait for a full squad' until green,
+  1. POPUP       -> Dismiss 'Let's go!', claim Daily Rewards, or close '[X]'
+  2. LOBBY       -> Click 'Play'
+  3. CHOOSE_MODE -> Click 'SURVIVE'
+  4. SQUAD_SETUP -> Select 'Hard'/'Normal', click 'Wait for a full squad' until green,
                     then wait for automatic matchmaking & teleport
-  4. LOADING     -> Wait passively through Teleporting / Returning to camp
-  5. IN_GAME     -> Stay completely still (auto-fire handles zombies),
-                    click 'Skip' beside Wave UI until yellow,
-                    tap 'V' periodically to buy/upgrade weapons (+ anti-AFK when dead)
-  6. LAST_STAND  -> Click 'Give up' (NEVER 'Revive'), wait for squad to finish
-  7. MATCH_END   -> Click 'Lobby' (NEVER 'Play Again'), wait to return to camp -> repeat!
+  5. LOADING     -> Wait passively through Teleporting / Returning to camp
+  6. IN_GAME     -> Stay still (auto-fire handles zombies), click 'Skip' until yellow,
+                    auto-enter nearby bunkers ('[F] Enter Bunker' green vs red),
+                    and tap enabled action keys (V/C/Q/E/R/T + dead anti-AFK heartbeat)
+  7. LAST_STAND  -> Click 'Give up' (NEVER 'Revive'), wait for squad to finish
+  8. MATCH_END   -> Click 'Lobby' (NEVER 'Play Again'), wait to return to camp -> repeat!
 """
 
 from __future__ import annotations
@@ -18,12 +19,12 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import asdict, dataclass, field
 import json
+import os
 from pathlib import Path
 import threading
 import time
 from typing import Callable, Deque, Dict, List, Optional, Protocol, Tuple
 
-import cv2
 import numpy as np
 
 from paths import app_data_dir
@@ -88,12 +89,12 @@ class MacroConfig:
     click_hold_sec: float = 0.10
     poll_hz: float = 4.0
     always_on_top: bool = False
-    theme: str = "dark"
-    accent: str = "#22c55e"
 
     def save(self, path: Path = CONFIG_PATH) -> None:
         try:
-            path.write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
+            tmp = path.with_suffix(path.suffix + ".tmp")
+            tmp.write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
+            os.replace(tmp, path)
         except Exception:
             pass
 
@@ -102,9 +103,27 @@ class MacroConfig:
         if not path.exists():
             return cls()
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            valid = {f.name for f in cls.__dataclass_fields__.values()}
-            filtered = {k: v for k, v in raw.items() if k in valid}
+            raw = json.loads(path.read_text(encoding="utf-8-sig"))
+            if not isinstance(raw, dict):
+                return cls()
+            defaults = asdict(cls())
+            filtered: Dict[str, object] = {}
+            for k, default_val in defaults.items():
+                if k not in raw:
+                    continue
+                val = raw[k]
+                if isinstance(default_val, bool):
+                    if isinstance(val, bool):
+                        filtered[k] = val
+                elif isinstance(default_val, int):
+                    if isinstance(val, (int, float)) and not isinstance(val, bool):
+                        filtered[k] = int(val)
+                elif isinstance(default_val, float):
+                    if isinstance(val, (int, float)) and not isinstance(val, bool):
+                        filtered[k] = float(val)
+                elif isinstance(default_val, str):
+                    if isinstance(val, str):
+                        filtered[k] = val
             return cls(**filtered)
         except Exception:
             return cls()
@@ -197,6 +216,7 @@ class PixelZombieMacroEngine:
 
         # Stats
         self._session_start: Optional[float] = None
+        self._session_accum_sec: float = 0.0
         self._match_start: Optional[float] = None
         self._in_active_match = False
         self._match_counted_this_end = False
@@ -320,8 +340,7 @@ class PixelZombieMacroEngine:
                 return
             self._running = True
             now = time.monotonic()
-            if self._session_start is None:
-                self._session_start = now
+            self._session_start = now
             self._last_click_at = 0.0
             self._unknown_since = None
             self._logged_unknown_stall = False
@@ -332,6 +351,9 @@ class PixelZombieMacroEngine:
         with self._lock:
             if not self._running:
                 return
+            if self._session_start is not None:
+                self._session_accum_sec += max(0.0, time.monotonic() - self._session_start)
+                self._session_start = None
             self._running = False
             self._status_line = "Paused. Press F8 to resume."
             self._log("Macro PAUSED.")
@@ -343,6 +365,7 @@ class PixelZombieMacroEngine:
             was_running = self._running
             self._running = False
             self._session_start = None
+            self._session_accum_sec = 0.0
             self._match_start = None
             self._in_active_match = False
             self._match_counted_this_end = False
@@ -381,7 +404,9 @@ class PixelZombieMacroEngine:
     def snapshot(self) -> MacroSnapshot:
         with self._lock:
             now = time.monotonic()
-            sess = (now - self._session_start) if (self._running and self._session_start) else 0.0
+            sess = self._session_accum_sec
+            if self._running and self._session_start is not None:
+                sess += max(0.0, now - self._session_start)
             match_s = (now - self._match_start) if (self._in_active_match and self._match_start) else 0.0
             return MacroSnapshot(
                 running=self._running,
@@ -529,21 +554,16 @@ class PixelZombieMacroEngine:
         cx, cy, cw, ch = client_rect
         return (cx + int(cw * 0.18), cy + int(ch * 0.15))
 
-    def _click_frame_xy(
+    def _queue_click(
         self,
         frame_xy: Tuple[int, int],
         client_rect: Tuple[int, int, int, int],
         now: float,
-    ) -> None:
+    ) -> Tuple[int, int, float, Tuple[int, int]]:
         sx = client_rect[0] + int(frame_xy[0])
         sy = client_rect[1] + int(frame_xy[1])
         self._last_click_at = now
-        self.inputs.click(
-            sx,
-            sy,
-            hold_sec=self.config.click_hold_sec,
-            park_xy=self._park_xy(client_rect),
-        )
+        return (sx, sy, self.config.click_hold_sec, self._park_xy(client_rect))
 
     def _patch_mean(self, frame: np.ndarray, xy: Tuple[int, int], radius: int = 24) -> float:
         fh, fw = frame.shape[:2]
@@ -566,6 +586,9 @@ class PixelZombieMacroEngine:
         """
         now = time.monotonic() if now is None else now
         state = analysis.state
+        pending_click: Optional[Tuple[int, int, float, Tuple[int, int]]] = None
+        pending_key: Optional[Tuple[str, float]] = None
+        action_tag: Optional[str] = None
 
         with self._lock:
             if state != self._current_state:
@@ -597,22 +620,22 @@ class PixelZombieMacroEngine:
                 if analysis.play_xy and since_click >= 1.5 and self._state_streak >= 1:
                     self._status_line = "Lobby: clicking Play"
                     self._log("Lobby detected -> clicking Play.")
-                    self._click_frame_xy(analysis.play_xy, client_rect, now)
-                    return "CLICK_PLAY"
-                self._status_line = "Lobby: waiting for Mode menu..."
-                return None
+                    pending_click = self._queue_click(analysis.play_xy, client_rect, now)
+                    action_tag = "CLICK_PLAY"
+                else:
+                    self._status_line = "Lobby: waiting for Mode menu..."
 
             # --------------------------------------------------------------
             # 1b. LAUNCH / LOBBY POPUPS (Quests, Day X Is Open!, Daily Rewards)
             # --------------------------------------------------------------
-            if state == GameState.POPUP:
+            elif state == GameState.POPUP:
                 if since_click >= 1.2:
                     if analysis.popup_kind == "lets_go" and analysis.popup_action_xy:
                         self._status_line = "Popup: clicking Let's go!"
                         self._log("Launch popup -> clicking 'Let's go!'.")
-                        self._click_frame_xy(analysis.popup_action_xy, client_rect, now)
-                        return "CLICK_POPUP_LETS_GO"
-                    if (
+                        pending_click = self._queue_click(analysis.popup_action_xy, client_rect, now)
+                        action_tag = "CLICK_POPUP_LETS_GO"
+                    elif (
                         analysis.popup_kind == "claim"
                         and analysis.popup_action_xy
                         and self._popup_claim_attempts < 2
@@ -620,85 +643,78 @@ class PixelZombieMacroEngine:
                         self._popup_claim_attempts += 1
                         self._status_line = "Daily Rewards: claiming reward"
                         self._log("Daily Rewards popup -> clicking 'Claim Day'.")
-                        self._click_frame_xy(analysis.popup_action_xy, client_rect, now)
-                        return "CLICK_POPUP_CLAIM"
-                    if analysis.popup_close_xy:
+                        pending_click = self._queue_click(analysis.popup_action_xy, client_rect, now)
+                        action_tag = "CLICK_POPUP_CLAIM"
+                    elif analysis.popup_close_xy:
                         self._status_line = "Popup: closing [X]"
                         self._log("Lobby popup -> clicking [X] close.")
-                        self._click_frame_xy(analysis.popup_close_xy, client_rect, now)
-                        return "CLICK_POPUP_CLOSE"
-                self._status_line = "Dismissing launch popup..."
-                return None
+                        pending_click = self._queue_click(analysis.popup_close_xy, client_rect, now)
+                        action_tag = "CLICK_POPUP_CLOSE"
+                if action_tag is None:
+                    self._status_line = "Dismissing launch popup..."
 
             # --------------------------------------------------------------
             # 2. CHOOSE MODE -> Click 'SURVIVE'
             # --------------------------------------------------------------
-            if state == GameState.CHOOSE_MODE:
+            elif state == GameState.CHOOSE_MODE:
                 if analysis.survive_xy and since_click >= 1.4:
                     self._status_line = "Mode menu: clicking SURVIVE"
                     self._log("Choose a Mode detected -> clicking SURVIVE.")
-                    self._click_frame_xy(analysis.survive_xy, client_rect, now)
-                    return "CLICK_SURVIVE"
-                self._status_line = "Mode menu: opening squad..."
-                return None
+                    pending_click = self._queue_click(analysis.survive_xy, client_rect, now)
+                    action_tag = "CLICK_SURVIVE"
+                else:
+                    self._status_line = "Mode menu: opening squad..."
 
             # --------------------------------------------------------------
             # 3. SQUAD SETUP -> Hard Mode (red) -> Wait for full squad (green) -> Wait
             # --------------------------------------------------------------
-            if state == GameState.SQUAD_SETUP:
+            elif state == GameState.SQUAD_SETUP:
                 self._in_active_match = False
                 self._match_counted_this_end = False
                 self._gave_up_this_wipe = False
 
                 if not analysis.squad_is_leader:
                     self._status_line = "In squad (member): waiting for match"
-                    return None
-
-                # Step 3a: Difficulty toggle (Hard ON -> red Hard, Hard OFF -> yellow Normal)
-                if cfg.hard_mode and not analysis.squad_hard_on:
+                elif cfg.hard_mode and not analysis.squad_hard_on:
                     if analysis.squad_hard_xy and since_click >= 1.2:
                         self._status_line = "Squad: selecting Hard"
                         self._log("Squad setup -> clicking Hard.")
-                        self._click_frame_xy(analysis.squad_hard_xy, client_rect, now)
-                        return "CLICK_HARD"
-                    self._status_line = "Squad: confirming Hard..."
-                    return None
-                if (not cfg.hard_mode) and analysis.squad_hard_on:
+                        pending_click = self._queue_click(analysis.squad_hard_xy, client_rect, now)
+                        action_tag = "CLICK_HARD"
+                    else:
+                        self._status_line = "Squad: confirming Hard..."
+                elif (not cfg.hard_mode) and analysis.squad_hard_on:
                     if analysis.squad_normal_xy and since_click >= 1.2:
                         self._status_line = "Squad: selecting Normal"
                         self._log("Squad setup -> clicking Normal.")
-                        self._click_frame_xy(analysis.squad_normal_xy, client_rect, now)
-                        return "CLICK_NORMAL"
-                    self._status_line = "Squad: confirming Normal..."
-                    return None
-
-                # Step 3b: Toggle 'Wait for a full squad' until green
-                if cfg.wait_full_squad and not analysis.squad_wait_on:
+                        pending_click = self._queue_click(analysis.squad_normal_xy, client_rect, now)
+                        action_tag = "CLICK_NORMAL"
+                    else:
+                        self._status_line = "Squad: confirming Normal..."
+                elif cfg.wait_full_squad and not analysis.squad_wait_on:
                     if analysis.squad_wait_xy and since_click >= 1.2:
                         self._status_line = "Squad: enabling Wait for full squad"
                         self._log("Squad setup -> clicking 'Wait for a full squad'.")
-                        self._click_frame_xy(analysis.squad_wait_xy, client_rect, now)
-                        return "CLICK_WAIT_FULL"
-                    self._status_line = "Squad: confirming full squad..."
-                    return None
-
-                diff_lbl = "Hard" if cfg.hard_mode else "Normal"
-                self._status_line = f"Squad ready ({diff_lbl}) - waiting for match..."
-                return None
+                        pending_click = self._queue_click(analysis.squad_wait_xy, client_rect, now)
+                        action_tag = "CLICK_WAIT_FULL"
+                    else:
+                        self._status_line = "Squad: confirming full squad..."
+                else:
+                    diff_lbl = "Hard" if cfg.hard_mode else "Normal"
+                    self._status_line = f"Squad ready ({diff_lbl}) - waiting for match..."
 
             # --------------------------------------------------------------
             # 4. LOADING / TELEPORTING -> Wait passively
             # --------------------------------------------------------------
-            if state == GameState.LOADING:
+            elif state == GameState.LOADING:
                 self._gave_up_this_wipe = False
                 self._give_up_retries = 0
                 self._status_line = "Teleporting / Loading..."
-                return None
 
             # --------------------------------------------------------------
             # 5. IN GAME -> Auto-Skip until yellow + AFK + Auto-buy weapons (V)
             # --------------------------------------------------------------
-            if state == GameState.IN_GAME:
+            elif state == GameState.IN_GAME:
                 if not self._in_active_match:
                     self._in_active_match = True
                     self._match_start = now
@@ -726,101 +742,101 @@ class PixelZombieMacroEngine:
                     if state_age >= 0.4 and since_click >= 1.6:
                         self._status_line = "In Game: clicking Skip until yellow"
                         self._log("Skip not yellow -> clicking Skip.")
-                        self._click_frame_xy(analysis.skip_xy, client_rect, now)
-                        return "CLICK_SKIP"
-                    self._status_line = "In Game: confirming Skip..."
-                    return None
+                        pending_click = self._queue_click(analysis.skip_xy, client_rect, now)
+                        action_tag = "CLICK_SKIP"
+                    else:
+                        self._status_line = "In Game: confirming Skip..."
+                else:
+                    # Step 5b: Auto-enter bunker when green '[F] Enter Bunker' appears
+                    # (Never clicks or presses F when red '[F] Exit Bunker' is active)
+                    if analysis.in_bunker or analysis.bunker_enter_xy is None:
+                        self._bunker_enter_attempts = 0
+                    elif cfg.auto_enter_bunker and not analysis.is_dead:
+                        since_bunker = now - self._last_bunker_enter_at
+                        if since_click >= 1.5 and since_bunker >= 1.8 and (now - self._last_any_key_at) >= 0.35:
+                            self._last_bunker_enter_at = now
+                            attempt = self._bunker_enter_attempts
+                            self._bunker_enter_attempts += 1
+                            if attempt % 2 == 0:
+                                self._status_line = "In Game: clicking [F] Enter Bunker"
+                                self._log("Bunker detected -> clicking [F] Enter Bunker.")
+                                pending_click = self._queue_click(analysis.bunker_enter_xy, client_rect, now)
+                                action_tag = "CLICK_ENTER_BUNKER"
+                            else:
+                                self._last_any_key_at = now
+                                self._status_line = "In Game: pressing [F] to enter bunker"
+                                self._log("Enter Bunker still green -> pressing [F].")
+                                pending_key = ("f", 0.08)
+                                action_tag = "TAP_F_BUNKER"
 
-                # Step 5b: Auto-enter bunker when green '[F] Enter Bunker' appears
-                # (Never clicks or presses F when red '[F] Exit Bunker' is active)
-                if analysis.in_bunker or analysis.bunker_enter_xy is None:
-                    self._bunker_enter_attempts = 0
-                elif cfg.auto_enter_bunker and not analysis.is_dead:
-                    since_bunker = now - self._last_bunker_enter_at
-                    if since_click >= 1.5 and since_bunker >= 1.8 and (now - self._last_any_key_at) >= 0.35:
-                        self._last_bunker_enter_at = now
-                        attempt = self._bunker_enter_attempts
-                        self._bunker_enter_attempts += 1
-                        if attempt % 2 == 0:
-                            self._status_line = "In Game: clicking [F] Enter Bunker"
-                            self._log("Bunker detected -> clicking [F] Enter Bunker.")
-                            self._click_frame_xy(analysis.bunker_enter_xy, client_rect, now)
-                            return "CLICK_ENTER_BUNKER"
-                        self._last_any_key_at = now
-                        self._status_line = "In Game: pressing [F] to enter bunker"
-                        self._log("Enter Bunker still green -> pressing [F].")
-                        self.inputs.tap_key("f", hold_sec=0.08)
-                        return "TAP_F_BUNKER"
-
-                # Step 5c: Periodic action keys (V weapons, C HP+20, T ultimate, Q/E/R skills after delay)
-                # Space individual key taps by >= 0.25s so Roblox never drops rapid back-to-back keys
-                if (now - self._last_any_key_at) >= 0.25:
-                    if analysis.is_dead:
-                        # While dead/spectating, only send slow anti-AFK V heartbeat
-                        if cfg.auto_buy_weapons:
+                    # Step 5c: Periodic action keys (V weapons, C HP+20, T ultimate, Q/E/R skills after delay)
+                    # Space individual key taps by >= 0.25s so Roblox never drops rapid back-to-back keys
+                    if action_tag is None and (now - self._last_any_key_at) >= 0.25:
+                        if analysis.is_dead:
+                            # While dead/spectating, send slow anti-AFK V heartbeat even if V buying is off
                             afk_int = max(5.0, float(cfg.dead_anti_afk_interval_sec))
                             if (now - self._last_v_tap_at) >= afk_int:
                                 self._last_v_tap_at = now
                                 self._last_any_key_at = now
-                                self.inputs.tap_key("v", hold_sec=0.08)
+                                pending_key = ("v", 0.08)
                                 self._status_line = "Dead / Spectating: anti-AFK heartbeat"
-                                return "TAP_V_AFK"
-                    else:
-                        match_elapsed = (now - self._match_start) if self._match_start else 0.0
-                        skills_unlocked = match_elapsed >= max(0.0, float(cfg.skill_delay_sec))
+                                action_tag = "TAP_V_AFK"
+                        else:
+                            match_elapsed = (now - self._match_start) if self._match_start else 0.0
+                            skills_unlocked = match_elapsed >= max(0.0, float(cfg.skill_delay_sec))
 
-                        # Priority 1: V (Weapon buy / upgrade)
-                        if cfg.auto_buy_weapons:
-                            v_int = max(1.0, float(cfg.weapon_buy_interval_sec))
-                            if (now - self._last_v_tap_at) >= v_int:
-                                self._last_v_tap_at = now
-                                self._last_any_key_at = now
-                                self.inputs.tap_key("v", hold_sec=0.08)
-                                self._weapon_buys_sent += 1
-                                self._key_taps["v"] = self._key_taps.get("v", 0) + 1
-                                self._status_line = "In Game: tapped [V] weapon buy"
-                                return "TAP_V"
+                            # Priority 1: V (Weapon buy / upgrade)
+                            if cfg.auto_buy_weapons:
+                                v_int = max(1.0, float(cfg.weapon_buy_interval_sec))
+                                if (now - self._last_v_tap_at) >= v_int:
+                                    self._last_v_tap_at = now
+                                    self._last_any_key_at = now
+                                    pending_key = ("v", 0.08)
+                                    self._weapon_buys_sent += 1
+                                    self._key_taps["v"] = self._key_taps.get("v", 0) + 1
+                                    self._status_line = "In Game: tapped [V] weapon buy"
+                                    action_tag = "TAP_V"
 
-                        # Priority 2: C (HP +20) & T (ultimate), then diamond skills Q, E, R (after delay)
-                        schedule = [
-                            ("c", cfg.key_c_enabled, cfg.key_c_interval_sec, True),
-                            ("t", cfg.key_t_enabled, cfg.key_t_interval_sec, True),
-                            ("q", cfg.key_q_enabled, cfg.key_q_interval_sec, skills_unlocked),
-                            ("e", cfg.key_e_enabled, cfg.key_e_interval_sec, skills_unlocked),
-                            ("r", cfg.key_r_enabled, cfg.key_r_interval_sec, skills_unlocked),
-                        ]
-                        for key, enabled, raw_int, allowed in schedule:
-                            if not enabled or not allowed:
-                                continue
-                            k_int = max(1.0, float(raw_int))
-                            last_t = self._last_key_tap_at.get(key, 0.0)
-                            if (now - last_t) >= k_int:
-                                self._last_key_tap_at[key] = now
-                                self._last_any_key_at = now
-                                self.inputs.tap_key(key, hold_sec=0.08)
-                                self._key_taps[key] = self._key_taps.get(key, 0) + 1
-                                self._status_line = f"In Game: tapped [{key.upper()}]"
-                                return f"TAP_{key.upper()}"
+                            # Priority 2: C (HP +20) & T (ultimate), then diamond skills Q, E, R (after delay)
+                            if action_tag is None:
+                                schedule = [
+                                    ("c", cfg.key_c_enabled, cfg.key_c_interval_sec, True),
+                                    ("t", cfg.key_t_enabled, cfg.key_t_interval_sec, True),
+                                    ("q", cfg.key_q_enabled, cfg.key_q_interval_sec, skills_unlocked),
+                                    ("e", cfg.key_e_enabled, cfg.key_e_interval_sec, skills_unlocked),
+                                    ("r", cfg.key_r_enabled, cfg.key_r_interval_sec, skills_unlocked),
+                                ]
+                                for key, enabled, raw_int, allowed in schedule:
+                                    if not enabled or not allowed:
+                                        continue
+                                    k_int = max(1.0, float(raw_int))
+                                    last_t = self._last_key_tap_at.get(key, 0.0)
+                                    if (now - last_t) >= k_int:
+                                        self._last_key_tap_at[key] = now
+                                        self._last_any_key_at = now
+                                        pending_key = (key, 0.08)
+                                        self._key_taps[key] = self._key_taps.get(key, 0) + 1
+                                        self._status_line = f"In Game: tapped [{key.upper()}]"
+                                        action_tag = f"TAP_{key.upper()}"
+                                        break
 
-                if analysis.is_dead:
-                    self._status_line = "Dead / Spectating: waiting for squad wipe"
-                elif analysis.in_bunker:
-                    skip_lbl = "Skip ON" if analysis.skip_is_yellow else "Skip OFF"
-                    self._status_line = f"In Game (In Bunker, {skip_lbl})"
-                else:
-                    skip_lbl = "Skip ON" if analysis.skip_is_yellow else "Skip OFF"
-                    self._status_line = f"In Game ({skip_lbl})"
-                return None
+                    if action_tag is None:
+                        if analysis.is_dead:
+                            self._status_line = "Dead / Spectating: waiting for squad wipe"
+                        elif analysis.in_bunker:
+                            skip_lbl = "Skip ON" if analysis.skip_is_yellow else "Skip OFF"
+                            self._status_line = f"In Game (In Bunker, {skip_lbl})"
+                        else:
+                            skip_lbl = "Skip ON" if analysis.skip_is_yellow else "Skip OFF"
+                            self._status_line = f"In Game ({skip_lbl})"
 
             # --------------------------------------------------------------
             # 6. LAST STAND (Whole squad down) -> Click 'Give up', NEVER 'Revive'
             # --------------------------------------------------------------
-            if state == GameState.LAST_STAND:
+            elif state == GameState.LAST_STAND:
                 if not cfg.auto_give_up:
                     self._status_line = "Last Stand: auto Give Up is off"
-                    return None
-
-                if not self._gave_up_this_wipe:
+                elif not self._gave_up_this_wipe:
                     if analysis.give_up_xy and state_age >= 0.35 and since_click >= 1.0:
                         self._give_up_patch_sig = self._patch_mean(frame, analysis.give_up_xy)
                         self._gave_up_this_wipe = True
@@ -828,65 +844,75 @@ class PixelZombieMacroEngine:
                         self._give_up_retries = 0
                         self._status_line = "Last Stand: clicking Give up"
                         self._log("Whole squad down -> clicking 'Give up'.")
-                        self._click_frame_xy(analysis.give_up_xy, client_rect, now)
-                        return "CLICK_GIVE_UP"
-                    self._status_line = "Last Stand: waiting to click Give up..."
-                    return None
-
-                # If lag at Wave 70+ dropped the first click, retry at most ONCE if button pixels stayed identical
-                if (
+                        pending_click = self._queue_click(analysis.give_up_xy, client_rect, now)
+                        action_tag = "CLICK_GIVE_UP"
+                    else:
+                        self._status_line = "Last Stand: waiting to click Give up..."
+                elif (
                     self._give_up_retries == 0
                     and analysis.give_up_xy
                     and (now - self._give_up_clicked_at) >= 3.5
                     and since_click >= 3.0
                 ):
+                    # If lag at Wave 70+ dropped the first click, retry at most ONCE if button pixels stayed identical
                     cur_sig = self._patch_mean(frame, analysis.give_up_xy)
                     if self._give_up_patch_sig is not None and abs(cur_sig - self._give_up_patch_sig) < 0.35:
                         self._give_up_retries += 1
                         self._give_up_clicked_at = now
                         self._status_line = "Last Stand: retrying Give up (lag guard)"
                         self._log("Last Stand button unchanged -> retrying 'Give up' once.")
-                        self._click_frame_xy(analysis.give_up_xy, client_rect, now)
-                        return "CLICK_GIVE_UP_RETRY"
-
-                self._status_line = "Last Stand: waiting for squad..."
-                return None
+                        pending_click = self._queue_click(analysis.give_up_xy, client_rect, now)
+                        action_tag = "CLICK_GIVE_UP_RETRY"
+                    else:
+                        self._status_line = "Last Stand: waiting for squad..."
+                else:
+                    self._status_line = "Last Stand: waiting for squad..."
 
             # --------------------------------------------------------------
             # 7. MATCH END (Results screen) -> Click 'Lobby', NEVER 'Play Again'
             # --------------------------------------------------------------
-            if state == GameState.MATCH_END:
+            elif state == GameState.MATCH_END:
                 if not self._match_counted_this_end:
                     self._match_counted_this_end = True
                     self._matches_completed += 1
                     self._in_active_match = False
                     self._log(f"Match #{self._matches_completed} finished.")
 
-                if cfg.auto_return_lobby and analysis.lobby_xy:
-                    if state_age >= 0.45 and since_click >= 2.2:
-                        self._status_line = "Results: clicking Lobby"
-                        self._log("Results screen -> clicking 'Lobby'.")
-                        self._click_frame_xy(analysis.lobby_xy, client_rect, now)
-                        return "CLICK_LOBBY"
-                self._status_line = "Results: returning to lobby..."
-                return None
+                if cfg.auto_return_lobby and analysis.lobby_xy and state_age >= 0.45 and since_click >= 2.2:
+                    self._status_line = "Results: clicking Lobby"
+                    self._log("Results screen -> clicking 'Lobby'.")
+                    pending_click = self._queue_click(analysis.lobby_xy, client_rect, now)
+                    action_tag = "CLICK_LOBBY"
+                else:
+                    self._status_line = "Results: returning to lobby..."
 
             # --------------------------------------------------------------
             # 8. UNKNOWN -> Wait calmly (dark teleport fade, etc.), rejoin if stalled
             # --------------------------------------------------------------
-            if self._unknown_since is None:
-                self._unknown_since = now
-            stall_sec = max(30.0, float(cfg.rejoin_stall_sec))
-            stalled_for = now - self._unknown_since
-            if stalled_for >= stall_sec:
-                if cfg.auto_rejoin and (now - self._last_launch_at) >= 60.0:
-                    self._unknown_since = None
-                    self._logged_unknown_stall = False
-                    self._status_line = "Disconnected / stalled: relaunching Roblox..."
-                    self._log(f"Unrecognized screen for {int(stalled_for)}s -> auto-rejoining.")
-                    return "TRIGGER_REJOIN"
-                if not self._logged_unknown_stall:
-                    self._logged_unknown_stall = True
-                    self._log(f"Screen unrecognized for >{int(stall_sec)}s (disconnected or menu open?).")
-            self._status_line = "Waiting for game screen..."
-            return None
+            else:
+                if self._unknown_since is None:
+                    self._unknown_since = now
+                stall_sec = max(30.0, float(cfg.rejoin_stall_sec))
+                stalled_for = now - self._unknown_since
+                if stalled_for >= stall_sec:
+                    if cfg.auto_rejoin and (now - self._last_launch_at) >= 60.0:
+                        self._unknown_since = None
+                        self._logged_unknown_stall = False
+                        self._status_line = "Disconnected / stalled: relaunching Roblox..."
+                        self._log(f"Unrecognized screen for {int(stalled_for)}s -> auto-rejoining.")
+                        action_tag = "TRIGGER_REJOIN"
+                    elif not self._logged_unknown_stall:
+                        self._logged_unknown_stall = True
+                        self._log(f"Screen unrecognized for >{int(stall_sec)}s (disconnected or menu open?).")
+                if action_tag is None:
+                    self._status_line = "Waiting for game screen..."
+
+        # Execute blocking mouse/keyboard I/O outside self._lock so UI & hotkeys stay responsive
+        if pending_click is not None:
+            sx, sy, hold_sec, park_xy = pending_click
+            self.inputs.click(sx, sy, hold_sec=hold_sec, park_xy=park_xy)
+        elif pending_key is not None:
+            key, hold_sec = pending_key
+            self.inputs.tap_key(key, hold_sec=hold_sec)
+
+        return action_tag

@@ -12,9 +12,10 @@ client frame without requiring manual coordinate calibration:
     LAST_STAND   -> Whole squad down modal ('Revive' vs 'Give up')
     MATCH_END    -> Post-match results modal ('Lobby' vs 'Play Again')
     CHOOSE_MODE  -> 'CHOOSE A MODE' modal ('SURVIVE' vs 'RAID')
-    SQUAD_SETUP  -> Truck squad panel ('Hard', 'Wait for a full squad', 'Leave')
+    SQUAD_SETUP  -> Truck squad panel ('Hard'/'Normal', 'Wait for a full squad', 'Leave')
     LOBBY        -> Main camp hub (bright green 'Play' button)
-    IN_GAME      -> Active match HUD (Skip button grey vs yellow, alive vs dead)
+    IN_GAME      -> Active match HUD (Skip grey vs yellow, alive/dead, bunker enter/exit)
+    POPUP        -> Launch/lobby popups ('Let's go!', Daily Rewards 'Claim Day', red '[X]')
     UNKNOWN      -> Black transition / unrecognized screen
 """
 
@@ -229,6 +230,8 @@ class ScreenAnalyzer:
         nh = max(6, int(round(h * eff_scale)))
         interp = cv2.INTER_AREA if eff_scale < 1.0 else cv2.INTER_LINEAR
         resized = cv2.resize(raw, (nw, nh), interpolation=interp)
+        if len(self._scaled_cache) >= 512:
+            self._scaled_cache.clear()
         self._scaled_cache[key] = resized
         return resized
 
@@ -481,7 +484,11 @@ class ScreenAnalyzer:
                     out.squad_wait_xy = wait_hit.center
 
                 out.confidence = max(
-                    (h.score for h in (hit_leave, hit_h_off, hit_h_on, hit_w_off, hit_w_on) if h is not None),
+                    (
+                        h.score
+                        for h in (hit_leave, hit_h_off, hit_h_on, hit_n_off, hit_n_on, hit_w_off, hit_w_on)
+                        if h is not None
+                    ),
                     default=0.75,
                 )
                 if not out.squad_is_leader:

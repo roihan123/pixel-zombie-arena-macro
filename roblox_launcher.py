@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import stat
 import subprocess
+import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -110,16 +111,19 @@ class FpsCapManager:
 
     def __init__(self, backup_path: Optional[Path] = None) -> None:
         self.backup_path = backup_path or FPS_BACKUP_PATH
+        self._lock = threading.RLock()
         self._applied_fps: Optional[int] = None
         self._auto_restore = True
         atexit.register(self._atexit_restore)
 
     @property
     def applied_fps(self) -> Optional[int]:
-        return self._applied_fps
+        with self._lock:
+            return self._applied_fps
 
     def set_auto_restore(self, enabled: bool) -> None:
-        self._auto_restore = bool(enabled)
+        with self._lock:
+            self._auto_restore = bool(enabled)
 
     def has_backup(self) -> bool:
         return self.backup_path.exists()
@@ -174,7 +178,7 @@ class FpsCapManager:
             }
             if fpath.exists():
                 try:
-                    data = json.loads(fpath.read_text(encoding="utf-8"))
+                    data = json.loads(fpath.read_text(encoding="utf-8-sig"))
                     if isinstance(data, dict) and "DFIntTaskSchedulerTargetFps" in data:
                         entry["had_key"] = True
                         entry["original_value"] = data["DFIntTaskSchedulerTargetFps"]
@@ -183,133 +187,151 @@ class FpsCapManager:
             fflags[label] = entry
 
         try:
-            self.backup_path.write_text(json.dumps(backup, indent=2), encoding="utf-8")
+            tmp = self.backup_path.with_suffix(self.backup_path.suffix + ".tmp")
+            tmp.write_text(json.dumps(backup, indent=2), encoding="utf-8")
+            os.replace(tmp, self.backup_path)
         except Exception:
             pass
         return backup
 
     def apply(self, target_fps: int) -> List[str]:
         """Apply target FPS (10-240) to Roblox XML and ClientAppSettings.json targets."""
-        fps = max(10, min(240, int(target_fps)))
-        self._ensure_backup()
-        updated: List[str] = []
+        with self._lock:
+            fps = max(10, min(240, int(target_fps)))
+            self._ensure_backup()
+            updated: List[str] = []
 
-        # 1. Native Roblox GlobalBasicSettings_13.xml (clear read-only, write, lock read-only)
-        xml_path = _roblox_basic_settings_path()
-        if xml_path.exists():
-            try:
-                _set_readonly(xml_path, False)
-                txt = xml_path.read_text(encoding="utf-8", errors="ignore")
-                new_txt, count = re.subn(
-                    r'(<int\s+name="FramerateCap">)\d+(</int>)',
-                    rf"\g<1>{fps}\g<2>",
-                    txt,
-                    count=1,
-                )
-                if count > 0:
-                    xml_path.write_text(new_txt, encoding="utf-8")
-                    # Keep read-only while capped so Roblox cannot reset low FPS caps on launch
-                    _set_readonly(xml_path, True)
-                    updated.append(f"Roblox XML ({fps} FPS)")
-            except Exception:
-                pass
-
-        # 2. Bootstrapper Modifications + direct active Versions ClientAppSettings.json
-        for label, fpath in _bootstrapper_fflag_paths():
-            try:
-                fpath.parent.mkdir(parents=True, exist_ok=True)
-                if fpath.exists():
-                    _set_readonly(fpath, False)
-                data: Dict[str, Any] = {}
-                if fpath.exists():
-                    loaded = json.loads(fpath.read_text(encoding="utf-8"))
-                    if isinstance(loaded, dict):
-                        data = loaded
-                # Version ClientSettings prefers int; preserve str in Modifications if already str
-                if ":" in label:
-                    data["DFIntTaskSchedulerTargetFps"] = fps
-                else:
-                    data["DFIntTaskSchedulerTargetFps"] = str(fps)
-                fpath.write_text(json.dumps(data, indent=2), encoding="utf-8")
-                updated.append(f"{label} ({fps} FPS)")
-            except Exception:
-                pass
-
-        self._applied_fps = fps
-        return updated
-
-    def restore(self) -> List[str]:
-        """Restore original FPS values and original read-only attributes from backup."""
-        if not self.backup_path.exists():
-            self._applied_fps = None
-            return []
-
-        restored: List[str] = []
-        try:
-            backup = json.loads(self.backup_path.read_text(encoding="utf-8"))
-        except Exception:
-            return []
-
-        # 1. Restore Roblox GlobalBasicSettings_13.xml + original read-only state
-        xml_str = backup.get("xml_path")
-        orig_cap = backup.get("xml_original_cap")
-        was_ro = bool(backup.get("xml_was_readonly", False))
-        if xml_str and orig_cap is not None:
-            xml_path = Path(xml_str)
+            # 1. Native Roblox GlobalBasicSettings_13.xml (clear read-only, write, lock read-only)
+            xml_path = _roblox_basic_settings_path()
             if xml_path.exists():
+                was_ro = _is_readonly(xml_path)
+                wrote_xml = False
                 try:
                     _set_readonly(xml_path, False)
                     txt = xml_path.read_text(encoding="utf-8", errors="ignore")
                     new_txt, count = re.subn(
                         r'(<int\s+name="FramerateCap">)\d+(</int>)',
-                        rf"\g<1>{orig_cap}\g<2>",
+                        rf"\g<1>{fps}\g<2>",
                         txt,
                         count=1,
                     )
                     if count > 0:
                         xml_path.write_text(new_txt, encoding="utf-8")
-                        restored.append(f"Roblox XML ({orig_cap})")
-                    _set_readonly(xml_path, was_ro)
+                        wrote_xml = True
+                        # Keep read-only while capped so Roblox cannot reset low FPS caps on launch
+                        _set_readonly(xml_path, True)
+                        updated.append(f"Roblox XML ({fps} FPS)")
+                except Exception:
+                    pass
+                finally:
+                    if not wrote_xml and was_ro:
+                        _set_readonly(xml_path, True)
+
+            # 2. Bootstrapper Modifications + direct active Versions ClientAppSettings.json
+            for label, fpath in _bootstrapper_fflag_paths():
+                existed = fpath.exists()
+                was_ro = _is_readonly(fpath) if existed else False
+                wrote_json = False
+                try:
+                    fpath.parent.mkdir(parents=True, exist_ok=True)
+                    if existed:
+                        _set_readonly(fpath, False)
+                    data: Dict[str, Any] = {}
+                    if existed:
+                        loaded = json.loads(fpath.read_text(encoding="utf-8-sig"))
+                        if isinstance(loaded, dict):
+                            data = loaded
+                    # Version ClientSettings prefers int; preserve str in Modifications if already str
+                    if ":" in label:
+                        data["DFIntTaskSchedulerTargetFps"] = fps
+                    else:
+                        data["DFIntTaskSchedulerTargetFps"] = str(fps)
+                    fpath.write_text(json.dumps(data, indent=2), encoding="utf-8")
+                    wrote_json = True
+                    updated.append(f"{label} ({fps} FPS)")
+                except Exception:
+                    pass
+                finally:
+                    if existed and not wrote_json and was_ro:
+                        _set_readonly(fpath, True)
+
+            if updated:
+                self._applied_fps = fps
+            return updated
+
+    def restore(self) -> List[str]:
+        """Restore original FPS values and original read-only attributes from backup."""
+        with self._lock:
+            if not self.backup_path.exists():
+                self._applied_fps = None
+                return []
+
+            restored: List[str] = []
+            try:
+                backup = json.loads(self.backup_path.read_text(encoding="utf-8-sig"))
+            except Exception:
+                return []
+
+            # 1. Restore Roblox GlobalBasicSettings_13.xml + original read-only state
+            xml_str = backup.get("xml_path")
+            orig_cap = backup.get("xml_original_cap")
+            was_ro = bool(backup.get("xml_was_readonly", False))
+            if xml_str and orig_cap is not None:
+                xml_path = Path(xml_str)
+                if xml_path.exists():
+                    try:
+                        _set_readonly(xml_path, False)
+                        txt = xml_path.read_text(encoding="utf-8", errors="ignore")
+                        new_txt, count = re.subn(
+                            r'(<int\s+name="FramerateCap">)\d+(</int>)',
+                            rf"\g<1>{orig_cap}\g<2>",
+                            txt,
+                            count=1,
+                        )
+                        if count > 0:
+                            xml_path.write_text(new_txt, encoding="utf-8")
+                            restored.append(f"Roblox XML ({orig_cap})")
+                        _set_readonly(xml_path, was_ro)
+                    except Exception:
+                        pass
+
+            # 2. Restore all ClientAppSettings.json targets
+            for label, entry in (backup.get("fflags") or {}).items():
+                fpath = Path(entry.get("path", ""))
+                if not fpath.exists():
+                    continue
+                try:
+                    _set_readonly(fpath, False)
+                    if not entry.get("existed", True):
+                        fpath.unlink(missing_ok=True)
+                        # Remove empty ClientSettings dir we created
+                        try:
+                            if fpath.parent.name == "ClientSettings" and not any(fpath.parent.iterdir()):
+                                fpath.parent.rmdir()
+                        except Exception:
+                            pass
+                        restored.append(f"{label} (removed)")
+                        continue
+                    data = json.loads(fpath.read_text(encoding="utf-8-sig"))
+                    if not isinstance(data, dict):
+                        continue
+                    if entry.get("had_key"):
+                        data["DFIntTaskSchedulerTargetFps"] = entry.get("original_value")
+                    else:
+                        data.pop("DFIntTaskSchedulerTargetFps", None)
+                    fpath.write_text(json.dumps(data, indent=2), encoding="utf-8")
+                    if entry.get("was_readonly"):
+                        _set_readonly(fpath, True)
+                    restored.append(f"{label} ({entry.get('original_value', 'removed')})")
                 except Exception:
                     pass
 
-        # 2. Restore all ClientAppSettings.json targets
-        for label, entry in (backup.get("fflags") or {}).items():
-            fpath = Path(entry.get("path", ""))
-            if not fpath.exists():
-                continue
             try:
-                _set_readonly(fpath, False)
-                if not entry.get("existed", True):
-                    fpath.unlink(missing_ok=True)
-                    # Remove empty ClientSettings dir we created
-                    try:
-                        if fpath.parent.name == "ClientSettings" and not any(fpath.parent.iterdir()):
-                            fpath.parent.rmdir()
-                    except Exception:
-                        pass
-                    restored.append(f"{label} (removed)")
-                    continue
-                data = json.loads(fpath.read_text(encoding="utf-8"))
-                if not isinstance(data, dict):
-                    continue
-                if entry.get("had_key"):
-                    data["DFIntTaskSchedulerTargetFps"] = entry.get("original_value")
-                else:
-                    data.pop("DFIntTaskSchedulerTargetFps", None)
-                fpath.write_text(json.dumps(data, indent=2), encoding="utf-8")
-                if entry.get("was_readonly"):
-                    _set_readonly(fpath, True)
-                restored.append(f"{label} ({entry.get('original_value', 'removed')})")
+                self.backup_path.unlink(missing_ok=True)
             except Exception:
                 pass
-
-        try:
-            self.backup_path.unlink(missing_ok=True)
-        except Exception:
-            pass
-        self._applied_fps = None
-        return restored
+            self._applied_fps = None
+            return restored
 
 
 def launch_pixel_zombie_arena(
