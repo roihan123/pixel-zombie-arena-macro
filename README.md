@@ -16,7 +16,7 @@ Vision-based AFK farming macro for **Pixel Zombie Arena** on Roblox ([play game]
 2. Double-click `PixelZombieArenaMacro.exe` (no Python installation needed; settings save to `config.json` beside the `.exe`).
 3. Click **Launch** to open Pixel Zombie Arena with your chosen window size and FPS cap, or focus an already-open Roblox window and press **`F8`**.
 
-> Windows SmartScreen may warn on unsigned community `.exe` files: click **More info** then **Run anyway**, or run directly from the open-source Python files below.
+> Windows SmartScreen may warn on unsigned community `.exe` files: click **More info** then **Run anyway**, or run directly from the Python source files below.
 
 ## Automated Loop
 
@@ -59,3 +59,7 @@ Or build your own standalone `.exe`:
 pip install pyinstaller
 python -m PyInstaller --clean --noconfirm PixelZombieArenaMacro.spec
 ```
+
+## License
+
+Free to use, edit, and fork for personal use — **no selling or commercial use** (see [`LICENSE`](LICENSE)).
