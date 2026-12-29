@@ -49,7 +49,7 @@ Automatic AFK farming macro for **Pixel Zombie Arena** on Roblox ([play game](ht
 - **Plays the match AFK:**
   - Clicks **Skip** next to the wave bar until it turns yellow.
   - Enters nearby bunkers automatically when green **`[F] Enter Bunker`** appears *(and never clicks red `[F] Exit Bunker`)*.
-  - Presses your chosen action keys on timers (`V` weapons, `C` HP +20, `Q` Bunker, `E` Turret, `R` Drone, `T` Ultimate), with an optional match-start delay for `Q/E/R` so `V` upgrades weapons first.
+  - Presses your chosen action keys on timers (`V` weapons, `C` HP +20, `Q`, `E`, `R`, `T` Ultimate), with an optional match-start delay for `Q/E/R` so `V` upgrades weapons first.
   - Sends a slow anti-AFK heartbeat while dead/spectating so Roblox doesn't kick you.
 - **Starts the next run:** Clicks **Give up** on Last Stand *(color-checked so it never clicks green Revive)*, clicks **Lobby** on Results *(never Play Again)*, and repeats.
 - **Lighter AFK mode:** Works automatically on fullscreen, maximized, or compact 16:9 windows (`1066x600`, `960x540`, `1280x720`) with an optional **15 / 20 / 30 / 60 FPS cap** that backs up and restores your original FPS when you close the app.

@@ -348,9 +348,9 @@ class PixelZombieMacroApp:
     KEY_SPECS = [
         ("v", "Weapons", "auto_buy_weapons", "weapon_buy_interval_sec"),
         ("c", "HP +20", "key_c_enabled", "key_c_interval_sec"),
-        ("q", "Bunker", "key_q_enabled", "key_q_interval_sec"),
-        ("e", "Turret", "key_e_enabled", "key_e_interval_sec"),
-        ("r", "Drone", "key_r_enabled", "key_r_interval_sec"),
+        ("q", "", "key_q_enabled", "key_q_interval_sec"),
+        ("e", "", "key_e_enabled", "key_e_interval_sec"),
+        ("r", "", "key_r_enabled", "key_r_interval_sec"),
         ("t", "Ultimate", "key_t_enabled", "key_t_interval_sec"),
     ]
 
@@ -736,7 +736,8 @@ class PixelZombieMacroApp:
             row = tk.Frame(row_border, bg=PAL["recess"], padx=8, pady=2)
             row.pack(fill="x")
 
-            cb = PixelCheck(row, f"[{key.upper()}]  {role}", en_var, self._save_settings, bg=PAL["recess"])
+            label = f"[{key.upper()}]  {role}" if role else f"[{key.upper()}]"
+            cb = PixelCheck(row, label, en_var, self._save_settings, bg=PAL["recess"])
             cb.pack(side="left")
             self.key_checks[key] = cb
 
